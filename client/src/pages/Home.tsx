@@ -1,25 +1,315 @@
-import { Button } from "@/components/ui/button";
-import { Loader2 } from "lucide-react";
-import { Streamdown } from 'streamdown';
+import { useMemo, useState } from "react";
+import {
+  Bell,
+  ChevronDown,
+  ChevronRight,
+  CircleHelp,
+  Compass,
+  Heart,
+  Home as HomeIcon,
+  Laptop2,
+  MessageCircle,
+  Mic2,
+  MoreHorizontal,
+  Radio,
+  Search,
+  Send,
+  Settings2,
+  Sparkles,
+  Star,
+  Tv2,
+  Users,
+  Video,
+  WandSparkles,
+  X,
+  Zap,
+} from "lucide-react";
 
-/**
- * All content in this page are only for example, replace with your own feature implementation
- * When building pages, remember your instructions in Frontend Workflow, Frontend Best Practices, Design Guide and Common Pitfalls
- */
+type Creator = {
+  id: string;
+  name: string;
+  handle: string;
+  category: string;
+  viewers: string;
+  viewersValue: number;
+  tag: string;
+  accent: string;
+  secondary: string;
+  avatar: string;
+  location: string;
+};
+
+const creators: Creator[] = [
+  {
+    id: "mira",
+    name: "Mira Sol",
+    handle: "@mirasol",
+    category: "Music",
+    viewers: "2.4K",
+    viewersValue: 2400,
+    tag: "Late-night vinyl",
+    accent: "#d9a44a",
+    secondary: "#713e5a",
+    avatar: "MS",
+    location: "Lisbon",
+  },
+  {
+    id: "aiko",
+    name: "Aiko Room",
+    handle: "@aikoroom",
+    category: "Talk",
+    viewers: "1.8K",
+    viewersValue: 1800,
+    tag: "Ask me anything",
+    accent: "#78a8a7",
+    secondary: "#294458",
+    avatar: "AR",
+    location: "Osaka",
+  },
+  {
+    id: "noah",
+    name: "Noah Venn",
+    handle: "@noahvenn",
+    category: "Creative",
+    viewers: "986",
+    viewersValue: 986,
+    tag: "Studio session",
+    accent: "#f16c4f",
+    secondary: "#402a50",
+    avatar: "NV",
+    location: "Montreal",
+  },
+  {
+    id: "sora",
+    name: "Sora Signal",
+    handle: "@sorasignal",
+    category: "Gaming",
+    viewers: "742",
+    viewersValue: 742,
+    tag: "Cozy questing",
+    accent: "#b7dd72",
+    secondary: "#244544",
+    avatar: "SS",
+    location: "Seoul",
+  },
+  {
+    id: "elias",
+    name: "Elias North",
+    handle: "@eliasnorth",
+    category: "Travel",
+    viewers: "614",
+    viewersValue: 614,
+    tag: "Street food walk",
+    accent: "#e27e56",
+    secondary: "#2f3858",
+    avatar: "EN",
+    location: "Mexico City",
+  },
+  {
+    id: "lena",
+    name: "Lena & Light",
+    handle: "@lenalight",
+    category: "Creative",
+    viewers: "431",
+    viewersValue: 431,
+    tag: "Morning sketchbook",
+    accent: "#eeafc8",
+    secondary: "#493a62",
+    avatar: "LL",
+    location: "Helsinki",
+  },
+  {
+    id: "remy",
+    name: "Remy Afterdark",
+    handle: "@remyafterdark",
+    category: "Talk",
+    viewers: "388",
+    viewersValue: 388,
+    tag: "Unfiltered notes",
+    accent: "#8d93ed",
+    secondary: "#382d55",
+    avatar: "RA",
+    location: "Paris",
+  },
+  {
+    id: "juniper",
+    name: "Juniper FM",
+    handle: "@juniperfm",
+    category: "Music",
+    viewers: "267",
+    viewersValue: 267,
+    tag: "Soft focus radio",
+    accent: "#edc46c",
+    secondary: "#423b2b",
+    avatar: "JF",
+    location: "Melbourne",
+  },
+];
+
+const categories = ["All rooms", "Music", "Talk", "Creative", "Gaming", "Travel"];
+
+const chatSeed = [
+  { name: "mossy.morning", text: "That bassline is unreal.", color: "#f5bd62" },
+  { name: "Jules", text: "Sending good energy from Berlin ✦", color: "#8ed1c4" },
+  { name: "cameron_w", text: "The orange light is perfect", color: "#db8a70" },
+  { name: "littleorbit", text: "New here — this feels cozy", color: "#bd9bed" },
+];
+
+function formatCount(value: number) {
+  return value >= 1000 ? `${(value / 1000).toFixed(1)}K` : value.toString();
+}
+
+function Avatar({ creator, small = false }: { creator: Creator; small?: boolean }) {
+  return (
+    <div
+      className={`avatar ${small ? "avatar-small" : ""}`}
+      style={{ background: `linear-gradient(135deg, ${creator.accent}, ${creator.secondary})` }}
+      aria-label={`${creator.name} avatar`}
+    >
+      {creator.avatar}
+    </div>
+  );
+}
+
+function SignalBars() {
+  return (
+    <span className="signal-bars" aria-label="Live signal strength">
+      <i />
+      <i />
+      <i />
+      <i />
+    </span>
+  );
+}
+
 export default function Home() {
-  // If theme is switchable in App.tsx, we can implement theme toggling like this:
-  // const { theme, toggleTheme } = useTheme();
+  const [activeCategory, setActiveCategory] = useState("All rooms");
+  const [query, setQuery] = useState("");
+  const [activeCreatorId, setActiveCreatorId] = useState("mira");
+  const [following, setFollowing] = useState<string[]>([]);
+  const [liked, setLiked] = useState(false);
+  const [reactionCount, setReactionCount] = useState(128);
+  const [message, setMessage] = useState("");
+  const [chat, setChat] = useState(chatSeed);
+  const [notice, setNotice] = useState("");
+  const [activeNav, setActiveNav] = useState("Discover");
+
+  const activeCreator = creators.find((creator) => creator.id === activeCreatorId) ?? creators[0];
+
+  const filteredCreators = useMemo(() => {
+    const normalizedQuery = query.trim().toLowerCase();
+    return creators.filter((creator) => {
+      const inCategory = activeCategory === "All rooms" || creator.category === activeCategory;
+      const inSearch = !normalizedQuery || `${creator.name} ${creator.handle} ${creator.category} ${creator.tag}`.toLowerCase().includes(normalizedQuery);
+      return inCategory && inSearch;
+    });
+  }, [activeCategory, query]);
+
+  const toggleFollow = (creatorId: string) => {
+    setFollowing((current) => current.includes(creatorId) ? current.filter((id) => id !== creatorId) : [...current, creatorId]);
+    setNotice(following.includes(creatorId) ? "Removed from your following list" : "Added to your following list");
+    window.setTimeout(() => setNotice(""), 2200);
+  };
+
+  const sendMessage = () => {
+    const cleanMessage = message.trim();
+    if (!cleanMessage) return;
+    setChat((current) => [...current, { name: "you", text: cleanMessage, color: activeCreator.accent }]);
+    setMessage("");
+  };
+
+  const react = () => {
+    setLiked((current) => !current);
+    setReactionCount((current) => (liked ? current - 1 : current + 1));
+  };
 
   return (
-    <div className="min-h-screen flex flex-col">
-      <main>
-        {/* Example: lucide-react for icons */}
-        <Loader2 className="animate-spin" />
-        Example Page
-        {/* Example: Streamdown for markdown rendering */}
-        <Streamdown>Any **markdown** content</Streamdown>
-        <Button variant="default">Example Button</Button>
+    <div className="app-shell">
+      <aside className="side-rail">
+        <div className="brand-mark" aria-label="Lumen Live home">
+          <span className="brand-orbit" />
+          <span className="brand-word">lumen<span>.</span></span>
+        </div>
+        <div className="rail-rule" />
+        <nav className="rail-nav" aria-label="Primary navigation">
+          {[
+            { label: "Discover", icon: HomeIcon },
+            { label: "Following", icon: Star },
+            { label: "Events", icon: Radio },
+          ].map(({ label, icon: Icon }) => (
+            <button className={`rail-link ${activeNav === label ? "is-active" : ""}`} key={label} onClick={() => setActiveNav(label)}>
+              <Icon size={18} strokeWidth={activeNav === label ? 2.5 : 1.7} />
+              <span>{label}</span>
+              {label === "Following" && following.length > 0 && <b className="nav-count">{following.length}</b>}
+            </button>
+          ))}
+        </nav>
+        <div className="rail-spacer" />
+        <div className="rail-tip"><Sparkles size={15} /><span>Curated<br />for you</span></div>
+        <button className="rail-link rail-link-muted"><Settings2 size={18} /><span>Settings</span></button>
+        <div className="profile-chip"><span className="profile-initial">K</span><span className="profile-name">Kirstyn</span><ChevronDown size={14} /></div>
+      </aside>
+
+      <main className="main-column">
+        <header className="topbar">
+          <div className="mobile-brand"><span className="brand-orbit" /><span className="brand-word">lumen<span>.</span></span></div>
+          <div className="topbar-context"><span className="eyebrow">Saturday, 29 Nov</span><span className="context-divider" /><span className="context-message">Your live window is open</span></div>
+          <div className="topbar-actions">
+            <button className="icon-button notification-button" aria-label="Notifications"><Bell size={18} /><span className="notification-dot" /></button>
+            <button className="icon-button" aria-label="Help"><CircleHelp size={18} /></button>
+            <button className="start-button"><Video size={15} /> Go live</button>
+          </div>
+        </header>
+
+        <div className="content-wrap">
+          <section className="intro-row">
+            <div>
+              <p className="eyebrow accent-eyebrow"><span className="eyebrow-pulse" /> Live now</p>
+              <h1>Find your <em>frequency.</em></h1>
+              <p className="intro-copy">Small rooms, big energy. Tune into creators making something worth staying for.</p>
+            </div>
+            <div className="live-total"><strong>8,492</strong><span>people are exploring<br />the live spectrum</span></div>
+          </section>
+
+          <section className="feature-layout" aria-label="Featured live room">
+            <div className="feature-card">
+              <div className="feature-art" style={{ background: `radial-gradient(circle at 74% 21%, ${activeCreator.accent} 0 7%, transparent 30%), radial-gradient(circle at 25% 80%, ${activeCreator.secondary} 0 13%, transparent 43%), linear-gradient(135deg, #17131d 5%, #432740 56%, #be7050 150%)` }}>
+                <div className="art-grid" />
+                <div className="art-orb orb-one" /><div className="art-orb orb-two" />
+                <div className="feature-topline"><span className="live-pill"><i /> LIVE</span><span className="feature-viewers"><Users size={13} /> {activeCreator.viewers} watching</span></div>
+                <div className="feature-art-copy"><span className="eyebrow">Featured room / 04</span><strong>{activeCreator.tag}</strong><span className="art-location"><Compass size={12} /> {activeCreator.location}</span></div>
+                <button className="play-button" onClick={() => setNotice(`You are now watching ${activeCreator.name}`)} aria-label={`Open ${activeCreator.name}'s room`}><span className="play-triangle" /></button>
+              </div>
+              <div className="feature-meta">
+                <div className="creator-identity"><Avatar creator={activeCreator} /><div><div className="identity-name-row"><strong>{activeCreator.name}</strong><span className="verified">✓</span></div><span>{activeCreator.handle} <span className="meta-dot">·</span> {activeCreator.category}</span></div></div>
+                <div className="feature-meta-actions"><button className={`follow-button ${following.includes(activeCreator.id) ? "is-following" : ""}`} onClick={() => toggleFollow(activeCreator.id)}>{following.includes(activeCreator.id) ? "Following" : "Follow"}</button><button className="more-button" aria-label="More room options"><MoreHorizontal size={18} /></button></div>
+              </div>
+            </div>
+
+            <aside className="room-panel">
+              <div className="room-panel-header"><div><span className="eyebrow">In the room</span><strong>{activeCreator.name}'s notes</strong></div><button className="more-button"><MoreHorizontal size={18} /></button></div>
+              <div className="room-summary"><span className="room-summary-icon"><Mic2 size={16} /></span><span>Live from the <strong>{activeCreator.category.toLowerCase()}</strong> side of the internet.</span></div>
+              <div className="chat-list">
+                {chat.slice(-4).map((item, index) => <div className="chat-line" key={`${item.name}-${index}`}><span className="chat-dot" style={{ background: item.color }} /><span className="chat-name">{item.name}</span><span className="chat-text">{item.text}</span></div>)}
+              </div>
+              <div className="room-bottom"><div className="room-reactions"><button className={`reaction-button ${liked ? "is-liked" : ""}`} onClick={react}><Heart size={16} fill={liked ? "currentColor" : "none"} /> {reactionCount}</button><button className="reaction-button" onClick={() => setNotice("A little sparkle sent")}>✦</button><button className="reaction-button" onClick={() => setNotice("Wave sent to the room")}>◒</button></div><div className="chat-input-wrap"><input aria-label="Send a chat message" value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") sendMessage(); }} placeholder="Say something kind..." /><button onClick={sendMessage} aria-label="Send message"><Send size={15} /></button></div></div>
+            </aside>
+          </section>
+
+          <section className="browse-section">
+            <div className="browse-heading"><div><p className="eyebrow">The live index</p><h2>Rooms worth a look</h2></div><div className="search-wrap"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search rooms, creators..." aria-label="Search rooms" />{query && <button onClick={() => setQuery("")} aria-label="Clear search"><X size={14} /></button>}</div></div>
+            <div className="filter-row"><div className="category-filters">{categories.map((category) => <button key={category} onClick={() => setActiveCategory(category)} className={`filter-button ${activeCategory === category ? "is-selected" : ""}`}>{category}{category === "All rooms" && <span>{creators.length}</span>}</button>)}</div><button className="sort-button">For you <ChevronDown size={14} /></button></div>
+            {filteredCreators.length === 0 ? <div className="empty-state"><WandSparkles size={24} /><strong>No rooms in this frequency yet.</strong><span>Try another search or explore all rooms.</span></div> : <div className="creator-grid">{filteredCreators.map((creator, index) => <article className={`creator-card ${activeCreatorId === creator.id ? "is-active" : ""}`} key={creator.id} onClick={() => setActiveCreatorId(creator.id)}>
+              <div className="creator-art" style={{ background: `radial-gradient(circle at ${35 + (index % 3) * 24}% ${24 + (index % 2) * 18}%, ${creator.accent} 0 9%, transparent 31%), linear-gradient(${118 + index * 11}deg, ${creator.secondary}, #171924 75%)` }}><div className="mini-art-lines" /><span className="card-live"><i /> LIVE</span><button className="card-quick-action" onClick={(event) => { event.stopPropagation(); toggleFollow(creator.id); }} aria-label={`Follow ${creator.name}`}><Heart size={15} fill={following.includes(creator.id) ? "currentColor" : "none"} /></button><div className="creator-art-footer"><span>{creator.tag}</span><span><Users size={12} /> {creator.viewers}</span></div></div>
+              <div className="creator-card-meta"><Avatar creator={creator} small /><div className="creator-card-copy"><strong>{creator.name}</strong><span>{creator.category} <span className="meta-dot">·</span> {creator.location}</span></div><SignalBars /></div>
+            </article>)}</div>}
+          </section>
+
+          <footer className="page-footer"><span className="footer-mark"><span className="brand-orbit small" /> lumen live</span><span>Made for the curious.</span><span className="footer-links">Community guidelines&nbsp;&nbsp; · &nbsp;&nbsp;Privacy&nbsp;&nbsp; · &nbsp;&nbsp;About</span></footer>
+        </div>
       </main>
+
+      {notice && <div className="toast-notice"><Zap size={15} /> {notice}</div>}
     </div>
   );
 }
