@@ -1,15 +1,12 @@
-import { eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import mysql from "mysql2/promise";
-import { InsertUser, users } from "../drizzle/schema";
+import { InsertUser, User, users, wallets, walletTransactions } from "../drizzle/schema";
 import { ENV } from './_core/env';
 
-// The managed database closes a connection after about 340 seconds without
-// traffic, and TCP keep-alive does not prevent it. Keep this pool when changing
-// the file: it closes idle connections first, so a request after a quiet period
-// does not pick up a connection the server already dropped.
 const IDLE_TIMEOUT_MS = 240_000;
 const CONNECTION_LOST_CODES = new Set(["PROTOCOL_CONNECTION_LOST", "ECONNRESET", "EPIPE"]);
+export const STARTING_TOKEN_BALANCE = 500;
 
 function isConnectionLost(error: unknown): boolean {
   const code = (error as { code?: unknown } | null)?.code;
@@ -25,13 +22,10 @@ function createDb(uri: string) {
   const pool = mysql.createPool({
     uri,
     connectionLimit: 10,
-    // mysql2 closes idle connections only when maxIdle is below connectionLimit.
     maxIdle: 5,
     idleTimeout: IDLE_TIMEOUT_MS,
   });
 
-  // Retry a read once on another connection when its connection was lost.
-  // Writes are not retried: a lost connection cannot tell whether they applied.
   for (const method of ["query", "execute"] as const) {
     const run = pool[method].bind(pool) as (...args: unknown[]) => Promise<unknown>;
     const runWithRetry = async (...args: unknown[]) => {
@@ -50,7 +44,6 @@ function createDb(uri: string) {
 
 let _db: ReturnType<typeof createDb> | null = null;
 
-// Lazily create the drizzle instance so local tooling can run without a DB.
 export async function getDb() {
   if (!_db && process.env.DATABASE_URL) {
     try {
@@ -64,21 +57,13 @@ export async function getDb() {
 }
 
 export async function upsertUser(user: InsertUser): Promise<void> {
-  if (!user.openId) {
-    throw new Error("User openId is required for upsert");
-  }
-
+  if (!user.openId) throw new Error("User openId is required for upsert");
   const db = await getDb();
-  if (!db) {
-    throw new Error("Database is not available");
-  }
+  if (!db) throw new Error("Database is not available");
 
   try {
-    const values: InsertUser = {
-      openId: user.openId,
-    };
+    const values: InsertUser = { openId: user.openId };
     const updateSet: Record<string, unknown> = {};
-
     const textFields = ["name", "email", "loginMethod"] as const;
     type TextField = (typeof textFields)[number];
 
@@ -89,7 +74,6 @@ export async function upsertUser(user: InsertUser): Promise<void> {
       values[field] = normalized;
       updateSet[field] = normalized;
     };
-
     textFields.forEach(assignNullable);
 
     if (user.lastSignedIn !== undefined) {
@@ -104,17 +88,9 @@ export async function upsertUser(user: InsertUser): Promise<void> {
       updateSet.role = 'admin';
     }
 
-    if (!values.lastSignedIn) {
-      values.lastSignedIn = new Date();
-    }
-
-    if (Object.keys(updateSet).length === 0) {
-      updateSet.lastSignedIn = new Date();
-    }
-
-    await db.insert(users).values(values).onDuplicateKeyUpdate({
-      set: updateSet,
-    });
+    if (!values.lastSignedIn) values.lastSignedIn = new Date();
+    if (Object.keys(updateSet).length === 0) updateSet.lastSignedIn = new Date();
+    await db.insert(users).values(values).onDuplicateKeyUpdate({ set: updateSet });
   } catch (error) {
     console.error("[Database] Failed to upsert user:", error);
     throw error;
@@ -127,10 +103,107 @@ export async function getUserByOpenId(openId: string) {
     console.warn("[Database] Cannot get user: database not available");
     return undefined;
   }
-
   const result = await db.select().from(users).where(eq(users.openId, openId)).limit(1);
-
   return result.length > 0 ? result[0] : undefined;
 }
 
-// TODO: add feature queries here as your schema grows.
+async function ensureWallet(userId: number) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  const referenceId = `welcome:${userId}`;
+
+  await db.transaction(async (tx) => {
+    await tx.insert(wallets).values({ userId, balance: STARTING_TOKEN_BALANCE }).onDuplicateKeyUpdate({ set: { userId } });
+    const wallet = await tx.select().from(wallets).where(eq(wallets.userId, userId)).limit(1);
+    if (!wallet[0]) throw new Error("Wallet could not be created");
+    await tx.insert(walletTransactions).values({
+      userId,
+      type: "credit",
+      amount: STARTING_TOKEN_BALANCE,
+      balanceAfter: wallet[0].balance,
+      reason: "welcome_bonus",
+      referenceId,
+    }).onDuplicateKeyUpdate({ set: { referenceId } });
+  });
+}
+
+export async function getWalletSummary(userId: number) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  await ensureWallet(userId);
+  const wallet = (await db.select().from(wallets).where(eq(wallets.userId, userId)).limit(1))[0];
+  const transactions = await db.select().from(walletTransactions)
+    .where(eq(walletTransactions.userId, userId))
+    .orderBy(desc(walletTransactions.createdAt), desc(walletTransactions.id))
+    .limit(8);
+  if (!wallet) throw new Error("Wallet could not be loaded");
+  return { wallet, transactions };
+}
+
+export async function getRecentTips(roomId: string) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  return db.select({
+    id: walletTransactions.id,
+    amount: walletTransactions.amount,
+    creatorName: walletTransactions.creatorName,
+    createdAt: walletTransactions.createdAt,
+  }).from(walletTransactions)
+    .where(and(eq(walletTransactions.roomId, roomId), eq(walletTransactions.reason, "creator_tip")))
+    .orderBy(desc(walletTransactions.createdAt), desc(walletTransactions.id))
+    .limit(4);
+}
+
+export class InsufficientTokensError extends Error {
+  constructor() {
+    super("Not enough tokens for this tip");
+    this.name = "InsufficientTokensError";
+  }
+}
+
+export async function createTip(input: {
+  userId: number;
+  amount: number;
+  creatorId: string;
+  creatorName: string;
+  roomId: string;
+  idempotencyKey: string;
+}) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  await ensureWallet(input.userId);
+  const referenceId = `tip:${input.userId}:${input.idempotencyKey}`;
+
+  return db.transaction(async (tx) => {
+    const existingBeforeLock = (await tx.select().from(walletTransactions).where(eq(walletTransactions.referenceId, referenceId)).limit(1))[0];
+    if (existingBeforeLock) {
+      return { balance: existingBeforeLock.balanceAfter, amount: existingBeforeLock.amount, creatorName: existingBeforeLock.creatorName ?? input.creatorName, alreadyProcessed: true };
+    }
+
+    await tx.insert(wallets).values({ userId: input.userId, balance: STARTING_TOKEN_BALANCE }).onDuplicateKeyUpdate({ set: { userId: input.userId } });
+    const wallet = (await tx.select().from(wallets).where(eq(wallets.userId, input.userId)).for("update").limit(1))[0];
+    if (!wallet) throw new Error("Wallet could not be loaded");
+
+    const existingAfterLock = (await tx.select().from(walletTransactions).where(eq(walletTransactions.referenceId, referenceId)).limit(1))[0];
+    if (existingAfterLock) {
+      return { balance: existingAfterLock.balanceAfter, amount: existingAfterLock.amount, creatorName: existingAfterLock.creatorName ?? input.creatorName, alreadyProcessed: true };
+    }
+    if (wallet.balance < input.amount) throw new InsufficientTokensError();
+
+    const nextBalance = wallet.balance - input.amount;
+    await tx.update(wallets).set({ balance: nextBalance, updatedAt: new Date() }).where(eq(wallets.userId, input.userId));
+    await tx.insert(walletTransactions).values({
+      userId: input.userId,
+      type: "debit",
+      amount: input.amount,
+      balanceAfter: nextBalance,
+      reason: "creator_tip",
+      creatorId: input.creatorId,
+      creatorName: input.creatorName,
+      roomId: input.roomId,
+      referenceId,
+    });
+
+    return { balance: nextBalance, amount: input.amount, creatorName: input.creatorName, alreadyProcessed: false };
+  });
+}

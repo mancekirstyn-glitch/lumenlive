@@ -1,17 +1,24 @@
 import { useMemo, useState } from "react";
+import { startLogin } from "@/const";
+import { useAuth } from "@/_core/hooks/useAuth";
+import { trpc } from "@/lib/trpc";
 import {
   Bell,
   ChevronDown,
   ChevronRight,
   CircleHelp,
+  Coins,
   Compass,
   Heart,
   Home as HomeIcon,
   Laptop2,
+  LogIn,
+  LogOut,
   MessageCircle,
   Mic2,
   MoreHorizontal,
   Radio,
+  ReceiptText,
   Search,
   Send,
   Settings2,
@@ -183,6 +190,9 @@ function SignalBars() {
 }
 
 export default function Home() {
+  const { user, loading: authLoading, isAuthenticated, logout } = useAuth();
+  const walletQuery = trpc.wallet.summary.useQuery(undefined, { enabled: isAuthenticated });
+  const tipMutation = trpc.wallet.tip.useMutation();
   const [activeCategory, setActiveCategory] = useState("All rooms");
   const [query, setQuery] = useState("");
   const [activeCreatorId, setActiveCreatorId] = useState("mira");
@@ -193,8 +203,10 @@ export default function Home() {
   const [chat, setChat] = useState(chatSeed);
   const [notice, setNotice] = useState("");
   const [activeNav, setActiveNav] = useState("Discover");
+  const [walletOpen, setWalletOpen] = useState(false);
 
   const activeCreator = creators.find((creator) => creator.id === activeCreatorId) ?? creators[0];
+  const roomTipsQuery = trpc.wallet.recentTips.useQuery({ roomId: activeCreatorId });
 
   const filteredCreators = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
@@ -223,6 +235,40 @@ export default function Home() {
     setReactionCount((current) => (liked ? current - 1 : current + 1));
   };
 
+  const showNotice = (text: string) => {
+    setNotice(text);
+    window.setTimeout(() => setNotice(""), 2400);
+  };
+
+  const handleLogin = () => {
+    try {
+      startLogin();
+    } catch {
+      showNotice("Sign in is not available in this preview yet");
+    }
+  };
+
+  const sendTip = (amount: number) => {
+    if (!isAuthenticated) {
+      showNotice("Sign in to send tokens to a room");
+      handleLogin();
+      return;
+    }
+    tipMutation.mutate({
+      amount,
+      creatorId: activeCreator.id,
+      roomId: activeCreator.id,
+      idempotencyKey: crypto.randomUUID(),
+    }, {
+      onSuccess: (result) => {
+        walletQuery.refetch();
+        roomTipsQuery.refetch();
+        showNotice(result.alreadyProcessed ? "That tip was already sent" : `${amount} tokens sent to ${result.creatorName} · ${result.balance} left`);
+      },
+      onError: (error) => showNotice(error.message || "That tip could not be sent"),
+    });
+  };
+
   return (
     <div className="app-shell">
       <aside className="side-rail">
@@ -247,7 +293,11 @@ export default function Home() {
         <div className="rail-spacer" />
         <div className="rail-tip"><Sparkles size={15} /><span>Curated<br />for you</span></div>
         <button className="rail-link rail-link-muted"><Settings2 size={18} /><span>Settings</span></button>
-        <div className="profile-chip"><span className="profile-initial">K</span><span className="profile-name">Kirstyn</span><ChevronDown size={14} /></div>
+        <div className="profile-chip">
+          <span className="profile-initial">{user?.name?.slice(0, 1).toUpperCase() || "L"}</span>
+          <span className="profile-name">{user?.name || "Guest"}</span>
+          {isAuthenticated ? <button className="profile-logout" onClick={() => logout()} aria-label="Sign out"><LogOut size={13} /></button> : <button className="profile-logout" onClick={handleLogin} aria-label="Sign in"><LogIn size={13} /></button>}
+        </div>
       </aside>
 
       <main className="main-column">
@@ -257,6 +307,20 @@ export default function Home() {
           <div className="topbar-actions">
             <button className="icon-button notification-button" aria-label="Notifications"><Bell size={18} /><span className="notification-dot" /></button>
             <button className="icon-button" aria-label="Help"><CircleHelp size={18} /></button>
+            {isAuthenticated && <div className="wallet-menu">
+              <button className="wallet-pill" onClick={() => setWalletOpen((open) => !open)} aria-expanded={walletOpen}>
+                <Coins size={15} /><strong>{walletQuery.data?.wallet.balance ?? "—"}</strong><span>tokens</span><ChevronDown size={13} />
+              </button>
+              {walletOpen && <div className="wallet-popover">
+                <div className="wallet-popover-head"><div><span className="eyebrow">Your wallet</span><strong>{walletQuery.data?.wallet.balance ?? 0} tokens</strong></div><Coins size={18} /></div>
+                <div className="wallet-popover-note"><ReceiptText size={14} /> Token activity stays in your Lumen wallet.</div>
+                <div className="wallet-history">
+                  {(walletQuery.data?.transactions ?? []).slice(0, 5).map((transaction) => <div className="wallet-history-row" key={transaction.id}><span className={`wallet-history-icon ${transaction.type}`}><Coins size={12} /></span><div><strong>{transaction.type === "debit" ? `Tip · ${transaction.creatorName || "room"}` : "Welcome tokens"}</strong><span>{new Date(transaction.createdAt).toLocaleDateString()}</span></div><b className={transaction.type === "debit" ? "debit" : "credit"}>{transaction.type === "debit" ? "−" : "+"}{transaction.amount}</b></div>)}
+                  {!walletQuery.data?.transactions?.length && <span className="wallet-empty">Your wallet activity will appear here.</span>}
+                </div>
+              </div>}
+            </div>}
+            {!authLoading && !isAuthenticated && <button className="login-button" onClick={handleLogin}><LogIn size={15} /> Sign in</button>}
             <button className="start-button"><Video size={15} /> Go live</button>
           </div>
         </header>
@@ -289,10 +353,14 @@ export default function Home() {
             <aside className="room-panel">
               <div className="room-panel-header"><div><span className="eyebrow">In the room</span><strong>{activeCreator.name}'s notes</strong></div><button className="more-button"><MoreHorizontal size={18} /></button></div>
               <div className="room-summary"><span className="room-summary-icon"><Mic2 size={16} /></span><span>Live from the <strong>{activeCreator.category.toLowerCase()}</strong> side of the internet.</span></div>
+              {roomTipsQuery.data && roomTipsQuery.data.length > 0 && <div className="tip-activity"><span className="eyebrow">Recent support</span>{roomTipsQuery.data.slice(0, 2).map((tip) => <div className="tip-activity-line" key={tip.id}><Coins size={12} /><span>A viewer sent <strong>{tip.amount} tokens</strong> to this room</span></div>)}</div>}
               <div className="chat-list">
                 {chat.slice(-4).map((item, index) => <div className="chat-line" key={`${item.name}-${index}`}><span className="chat-dot" style={{ background: item.color }} /><span className="chat-name">{item.name}</span><span className="chat-text">{item.text}</span></div>)}
               </div>
-              <div className="room-bottom"><div className="room-reactions"><button className={`reaction-button ${liked ? "is-liked" : ""}`} onClick={react}><Heart size={16} fill={liked ? "currentColor" : "none"} /> {reactionCount}</button><button className="reaction-button" onClick={() => setNotice("A little sparkle sent")}>✦</button><button className="reaction-button" onClick={() => setNotice("Wave sent to the room")}>◒</button></div><div className="chat-input-wrap"><input aria-label="Send a chat message" value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") sendMessage(); }} placeholder="Say something kind..." /><button onClick={sendMessage} aria-label="Send message"><Send size={15} /></button></div></div>
+              <div className="room-bottom">
+                <div className="tip-bar"><div><span className="eyebrow">Send a little light</span><span className="tip-availability">{isAuthenticated ? `${walletQuery.data?.wallet.balance ?? "—"} tokens available` : "Sign in to tip this room"}</span></div><div className="tip-options">{[10, 25, 50].map((amount) => <button key={amount} onClick={() => sendTip(amount)} disabled={tipMutation.isPending}><Coins size={12} /> {amount}</button>)}</div></div>
+                <div className="room-reactions"><button className={`reaction-button ${liked ? "is-liked" : ""}`} onClick={react}><Heart size={16} fill={liked ? "currentColor" : "none"} /> {reactionCount}</button><button className="reaction-button" onClick={() => showNotice("A little sparkle sent")}>✦</button><button className="reaction-button" onClick={() => showNotice("Wave sent to the room")}>◒</button></div><div className="chat-input-wrap"><input aria-label="Send a chat message" value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") sendMessage(); }} placeholder="Say something kind..." /><button onClick={sendMessage} aria-label="Send message"><Send size={15} /></button></div>
+              </div>
             </aside>
           </section>
 

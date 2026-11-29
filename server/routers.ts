@@ -1,28 +1,64 @@
 import { COOKIE_NAME } from "@shared/const";
+import { TRPCError } from "@trpc/server";
+import { z } from "zod";
+import { getWalletSummary, getRecentTips, createTip, InsufficientTokensError } from "./db";
 import { getSessionCookieOptions } from "./_core/cookies";
 import { systemRouter } from "./_core/systemRouter";
-import { publicProcedure, router } from "./_core/trpc";
+import { protectedProcedure, publicProcedure, router } from "./_core/trpc";
+
+const LIVE_ROOM_CATALOG = {
+  mira: { id: "mira", roomId: "mira", name: "Mira Sol" },
+  aiko: { id: "aiko", roomId: "aiko", name: "Aiko Room" },
+  noah: { id: "noah", roomId: "noah", name: "Noah Venn" },
+  sora: { id: "sora", roomId: "sora", name: "Sora Signal" },
+  elias: { id: "elias", roomId: "elias", name: "Elias North" },
+  lena: { id: "lena", roomId: "lena", name: "Lena & Light" },
+  remy: { id: "remy", roomId: "remy", name: "Remy Afterdark" },
+  juniper: { id: "juniper", roomId: "juniper", name: "Juniper FM" },
+} as const;
 
 export const appRouter = router({
-    // if you need to use socket.io, read and register route in server/_core/index.ts, all api should start with '/api/' so that the gateway can route correctly
   system: systemRouter,
   auth: router({
     me: publicProcedure.query(opts => opts.ctx.user),
     logout: publicProcedure.mutation(({ ctx }) => {
       const cookieOptions = getSessionCookieOptions(ctx.req);
       ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 });
-      return {
-        success: true,
-      } as const;
+      return { success: true } as const;
     }),
   }),
-
-  // TODO: add feature routers here, e.g.
-  // todo: router({
-  //   list: protectedProcedure.query(({ ctx }) =>
-  //     db.getUserTodos(ctx.user.id)
-  //   ),
-  // }),
+  wallet: router({
+    summary: protectedProcedure.query(({ ctx }) => getWalletSummary(ctx.user.id)),
+    recentTips: publicProcedure
+      .input(z.object({ roomId: z.string().min(1).max(64) }))
+      .query(({ input }) => {
+        if (!Object.values(LIVE_ROOM_CATALOG).some((room) => room.roomId === input.roomId)) {
+          throw new TRPCError({ code: "BAD_REQUEST", message: "That room is not available." });
+        }
+        return getRecentTips(input.roomId);
+      }),
+    tip: protectedProcedure
+      .input(z.object({
+        amount: z.number().int().min(1).max(1000),
+        creatorId: z.string().min(1).max(64),
+        roomId: z.string().min(1).max(64),
+        idempotencyKey: z.string().uuid(),
+      }))
+      .mutation(async ({ ctx, input }) => {
+        const creator = LIVE_ROOM_CATALOG[input.creatorId as keyof typeof LIVE_ROOM_CATALOG];
+        if (!creator || creator.roomId !== input.roomId) {
+          throw new TRPCError({ code: "BAD_REQUEST", message: "That creator room is not available." });
+        }
+        try {
+          return await createTip({ userId: ctx.user.id, amount: input.amount, creatorId: creator.id, creatorName: creator.name, roomId: creator.roomId, idempotencyKey: input.idempotencyKey });
+        } catch (error) {
+          if (error instanceof InsufficientTokensError) {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "You need more tokens for that tip." });
+          }
+          throw error;
+        }
+      }),
+  }),
 });
 
 export type AppRouter = typeof appRouter;
