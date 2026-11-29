@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { startLogin } from "@/const";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { trpc } from "@/lib/trpc";
+import { formatAud } from "@shared/payments";
 import {
   Bell,
   ChevronDown,
@@ -192,7 +193,12 @@ function SignalBars() {
 export default function Home() {
   const { user, loading: authLoading, isAuthenticated, logout } = useAuth();
   const walletQuery = trpc.wallet.summary.useQuery(undefined, { enabled: isAuthenticated });
+  const payidCatalogQuery = trpc.wallet.payidCatalog.useQuery();
+  const payidOrdersQuery = trpc.wallet.myPayidOrders.useQuery(undefined, { enabled: isAuthenticated });
+  const adminPayidOrdersQuery = trpc.admin.payidOrders.useQuery(undefined, { enabled: user?.role === "admin" });
   const tipMutation = trpc.wallet.tip.useMutation();
+  const createPayidOrderMutation = trpc.wallet.createPayidOrder.useMutation();
+  const reviewPayidOrderMutation = trpc.admin.reviewPayidOrder.useMutation();
   const [activeCategory, setActiveCategory] = useState("All rooms");
   const [query, setQuery] = useState("");
   const [activeCreatorId, setActiveCreatorId] = useState("mira");
@@ -204,6 +210,8 @@ export default function Home() {
   const [notice, setNotice] = useState("");
   const [activeNav, setActiveNav] = useState("Discover");
   const [walletOpen, setWalletOpen] = useState(false);
+  const [purchaseOpen, setPurchaseOpen] = useState(false);
+  const [activePayidOrder, setActivePayidOrder] = useState<{ referenceId: string; tokenAmount: number; priceCents: number; status: string } | null>(null);
 
   const activeCreator = creators.find((creator) => creator.id === activeCreatorId) ?? creators[0];
   const roomTipsQuery = trpc.wallet.recentTips.useQuery({ roomId: activeCreatorId });
@@ -246,6 +254,37 @@ export default function Home() {
     } catch {
       showNotice("Sign in is not available in this preview yet");
     }
+  };
+
+  const openPurchase = () => {
+    if (!isAuthenticated) {
+      showNotice("Sign in to buy tokens");
+      handleLogin();
+      return;
+    }
+    setWalletOpen(false);
+    setPurchaseOpen(true);
+  };
+
+  const createPayidOrder = (packId: "spark" | "orbit" | "nebula") => {
+    createPayidOrderMutation.mutate({ packId }, {
+      onSuccess: ({ order }) => {
+        setActivePayidOrder(order);
+        payidOrdersQuery.refetch();
+        showNotice("PayID order created — follow the transfer instructions");
+      },
+      onError: (error) => showNotice(error.message || "That PayID order could not be created"),
+    });
+  };
+
+  const reviewPayidOrder = (orderId: number, decision: "approved" | "rejected") => {
+    reviewPayidOrderMutation.mutate({ orderId, decision }, {
+      onSuccess: () => {
+        adminPayidOrdersQuery.refetch();
+        showNotice(decision === "approved" ? "Transfer approved and tokens credited" : "Transfer marked rejected");
+      },
+      onError: (error) => showNotice(error.message || "That order could not be reviewed"),
+    });
   };
 
   const sendTip = (amount: number) => {
@@ -313,6 +352,7 @@ export default function Home() {
               </button>
               {walletOpen && <div className="wallet-popover">
                 <div className="wallet-popover-head"><div><span className="eyebrow">Your wallet</span><strong>{walletQuery.data?.wallet.balance ?? 0} tokens</strong></div><Coins size={18} /></div>
+                <button className="buy-tokens-button" onClick={openPurchase}><Sparkles size={14} /> Buy tokens via PayID <ChevronRight size={14} /></button>
                 <div className="wallet-popover-note"><ReceiptText size={14} /> Token activity stays in your Lumen wallet.</div>
                 <div className="wallet-history">
                   {(walletQuery.data?.transactions ?? []).slice(0, 5).map((transaction) => <div className="wallet-history-row" key={transaction.id}><span className={`wallet-history-icon ${transaction.type}`}><Coins size={12} /></span><div><strong>{transaction.type === "debit" ? `Tip · ${transaction.creatorName || "room"}` : "Welcome tokens"}</strong><span>{new Date(transaction.createdAt).toLocaleDateString()}</span></div><b className={transaction.type === "debit" ? "debit" : "credit"}>{transaction.type === "debit" ? "−" : "+"}{transaction.amount}</b></div>)}
@@ -373,9 +413,32 @@ export default function Home() {
             </article>)}</div>}
           </section>
 
+          {user?.role === "admin" && <section className="admin-payid-panel">
+            <div className="browse-heading"><div><p className="eyebrow accent-eyebrow"><ReceiptText size={12} /> Admin review</p><h2>PayID verification queue</h2></div><span className="admin-queue-count">{(adminPayidOrdersQuery.data ?? []).filter(({ purchase }) => purchase.status === "pending").length} pending</span></div>
+            <div className="admin-order-list">
+              {adminPayidOrdersQuery.isLoading && <div className="admin-empty">Loading purchase orders…</div>}
+              {!adminPayidOrdersQuery.isLoading && !(adminPayidOrdersQuery.data ?? []).length && <div className="admin-empty">No PayID purchase orders yet.</div>}
+              {(adminPayidOrdersQuery.data ?? []).map(({ purchase, userName, userEmail }) => <div className="admin-order-row" key={purchase.id}>
+                <div className="admin-order-main"><strong>{userName || userEmail || `User #${purchase.userId}`}</strong><span>{purchase.packId.toUpperCase()} · {purchase.tokenAmount.toLocaleString()} tokens · {formatAud(purchase.priceCents)}</span></div>
+                <code>{purchase.referenceId}</code><span className={`order-status ${purchase.status}`}>{purchase.status}</span>
+                {purchase.status === "pending" && <div className="admin-order-actions"><button className="approve-button" disabled={reviewPayidOrderMutation.isPending} onClick={() => reviewPayidOrder(purchase.id, "approved")}>Approve</button><button className="reject-button" disabled={reviewPayidOrderMutation.isPending} onClick={() => reviewPayidOrder(purchase.id, "rejected")}>Reject</button></div>}
+              </div>)}
+            </div>
+          </section>}
+
           <footer className="page-footer"><span className="footer-mark"><span className="brand-orbit small" /> lumen live</span><span>Made for the curious.</span><span className="footer-links">Community guidelines&nbsp;&nbsp; · &nbsp;&nbsp;Privacy&nbsp;&nbsp; · &nbsp;&nbsp;About</span></footer>
         </div>
       </main>
+
+      {purchaseOpen && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setPurchaseOpen(false); }}>
+        <section className="payid-modal" role="dialog" aria-modal="true" aria-labelledby="payid-title">
+          <button className="modal-close" onClick={() => setPurchaseOpen(false)} aria-label="Close PayID purchase dialog"><X size={17} /></button>
+          <div className="modal-heading"><span className="eyebrow accent-eyebrow"><Sparkles size={12} /> Token top-up</span><h2 id="payid-title">Buy tokens via PayID</h2><p>Choose a pack, transfer the exact amount, and include your unique reference. Tokens arrive after an admin verifies the transfer.</p></div>
+          {!payidCatalogQuery.data?.recipient && <div className="payid-warning"><CircleHelp size={16} /><div><strong>PayID recipient not configured</strong><span>Purchases are temporarily unavailable until the Lumen PayID recipient is configured.</span></div></div>}
+          {activePayidOrder ? <div className="active-order-card"><div className="order-card-top"><div><span className="eyebrow">Transfer order</span><strong>{activePayidOrder.tokenAmount.toLocaleString()} tokens · {formatAud(activePayidOrder.priceCents)}</strong></div><span className={`order-status ${activePayidOrder.status}`}>{activePayidOrder.status}</span></div><div className="reference-block"><span>Payment reference</span><code>{activePayidOrder.referenceId}</code></div><div className="transfer-steps"><strong>Transfer instructions</strong><span>1. Send {formatAud(activePayidOrder.priceCents)} to <b>{payidCatalogQuery.data?.recipient}</b>.</span><span>2. Use <b>{activePayidOrder.referenceId}</b> as the transfer description.</span><span>3. Keep this order pending while an admin verifies your transfer.</span></div><button className="secondary-modal-button" onClick={() => setActivePayidOrder(null)}>Choose another pack</button></div> : <div className="pack-grid">{(payidCatalogQuery.data?.packs ?? []).map((pack) => <button className="pack-card" key={pack.id} disabled={!payidCatalogQuery.data?.recipient || createPayidOrderMutation.isPending} onClick={() => createPayidOrder(pack.id)}><span className="pack-orbit"><Coins size={18} /></span><span className="pack-name">{pack.name}</span><strong>{pack.tokens.toLocaleString()}</strong><span className="pack-label">tokens</span><span className="pack-price">{formatAud(pack.priceCents)}</span></button>)}</div>}
+          <div className="purchase-history"><div className="history-heading"><span className="eyebrow">Your PayID orders</span><span>{payidOrdersQuery.data?.length ?? 0}</span></div>{!(payidOrdersQuery.data ?? []).length ? <span className="history-empty">Your verified and pending orders will appear here.</span> : <div className="purchase-order-list">{(payidOrdersQuery.data ?? []).slice(0, 5).map((order) => <div className="purchase-order-row" key={order.id}><div><code>{order.referenceId}</code><span>{order.tokenAmount.toLocaleString()} tokens · {formatAud(order.priceCents)}</span></div><span className={`order-status ${order.status}`}>{order.status}</span></div>)}</div>}</div>
+        </section>
+      </div>}
 
       {notice && <div className="toast-notice"><Zap size={15} /> {notice}</div>}
     </div>

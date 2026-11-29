@@ -1,10 +1,11 @@
 import { COOKIE_NAME } from "@shared/const";
+import { PAYID_TOKEN_PACKS } from "@shared/payments";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import { getWalletSummary, getRecentTips, createTip, InsufficientTokensError } from "./db";
+import { createPayidPurchase, createTip, getPayidPurchasesForAdmin, getPayidPurchasesForUser, getPayidRecipient, getRecentTips, getWalletSummary, InsufficientTokensError, reviewPayidPurchase } from "./db";
 import { getSessionCookieOptions } from "./_core/cookies";
 import { systemRouter } from "./_core/systemRouter";
-import { protectedProcedure, publicProcedure, router } from "./_core/trpc";
+import { adminProcedure, protectedProcedure, publicProcedure, router } from "./_core/trpc";
 
 const LIVE_ROOM_CATALOG = {
   mira: { id: "mira", roomId: "mira", name: "Mira Sol" },
@@ -29,6 +30,16 @@ export const appRouter = router({
   }),
   wallet: router({
     summary: protectedProcedure.query(({ ctx }) => getWalletSummary(ctx.user.id)),
+    payidCatalog: publicProcedure.query(() => ({ packs: PAYID_TOKEN_PACKS, recipient: getPayidRecipient() })),
+    myPayidOrders: protectedProcedure.query(({ ctx }) => getPayidPurchasesForUser(ctx.user.id)),
+    createPayidOrder: protectedProcedure
+      .input(z.object({ packId: z.enum(["spark", "orbit", "nebula"]) }))
+      .mutation(async ({ ctx, input }) => {
+        if (!getPayidRecipient()) {
+          throw new TRPCError({ code: "PRECONDITION_FAILED", message: "PayID recipient is not configured yet." });
+        }
+        return createPayidPurchase(ctx.user.id, input.packId);
+      }),
     recentTips: publicProcedure
       .input(z.object({ roomId: z.string().min(1).max(64) }))
       .query(({ input }) => {
@@ -58,6 +69,12 @@ export const appRouter = router({
           throw error;
         }
       }),
+  }),
+  admin: router({
+    payidOrders: adminProcedure.query(() => getPayidPurchasesForAdmin()),
+    reviewPayidOrder: adminProcedure
+      .input(z.object({ orderId: z.number().int().positive(), decision: z.enum(["approved", "rejected"]) }))
+      .mutation(({ ctx, input }) => reviewPayidPurchase({ orderId: input.orderId, reviewerId: ctx.user.id, decision: input.decision })),
   }),
 });
 

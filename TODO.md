@@ -19,3 +19,9 @@
 - [x] Add protected tipping transactions that validate the amount, prevent overspending, deduct tokens atomically, and record the creator/room context.
 - [x] Add creator-facing tip activity in the room UI and clear login prompts for protected actions.
 - [x] Keep token purchasing separate from the internal wallet ledger; do not imply real-money top-ups without a payment integration.
+
+## Manual PayID token purchasing
+- [x] Add PayID token packs with AUD pricing and a unique payment reference for every purchase request.
+- [x] Add a protected purchase-order history showing pending, approved, and rejected transfer requests.
+- [x] Add an admin-only verification panel that approves or rejects PayID transfers and credits approved tokens exactly once.
+- [x] Keep the PayID recipient configurable through PAYID_RECIPIENT and never direct users to a placeholder payment address.

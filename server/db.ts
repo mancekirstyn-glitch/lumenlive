@@ -1,7 +1,9 @@
 import { and, desc, eq } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
 import { drizzle } from "drizzle-orm/mysql2";
 import mysql from "mysql2/promise";
-import { InsertUser, User, users, wallets, walletTransactions } from "../drizzle/schema";
+import { InsertUser, payidPurchases, users, wallets, walletTransactions } from "../drizzle/schema";
+import { PAYID_TOKEN_PACKS, type PayIdPackId } from "@shared/payments";
 import { ENV } from './_core/env';
 
 const IDLE_TIMEOUT_MS = 240_000;
@@ -152,6 +154,87 @@ export async function getRecentTips(roomId: string) {
     .where(and(eq(walletTransactions.roomId, roomId), eq(walletTransactions.reason, "creator_tip")))
     .orderBy(desc(walletTransactions.createdAt), desc(walletTransactions.id))
     .limit(4);
+}
+
+export function getPayidRecipient() {
+  const recipient = process.env.PAYID_RECIPIENT?.trim();
+  return recipient || null;
+}
+
+function getPayidPack(packId: string) {
+  return PAYID_TOKEN_PACKS.find((pack) => pack.id === packId);
+}
+
+export async function createPayidPurchase(userId: number, packId: PayIdPackId) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  const pack = getPayidPack(packId);
+  if (!pack) throw new Error("PayID token pack is not available");
+
+  const referenceId = `LUMEN-${randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase()}`;
+  await db.insert(payidPurchases).values({
+    userId,
+    packId: pack.id,
+    tokenAmount: pack.tokens,
+    priceCents: pack.priceCents,
+    referenceId,
+    status: "pending",
+  });
+
+  const order = (await db.select().from(payidPurchases).where(eq(payidPurchases.referenceId, referenceId)).limit(1))[0];
+  if (!order) throw new Error("PayID order could not be created");
+  return { order, recipient: getPayidRecipient() };
+}
+
+export async function getPayidPurchasesForUser(userId: number) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  return db.select().from(payidPurchases)
+    .where(eq(payidPurchases.userId, userId))
+    .orderBy(desc(payidPurchases.createdAt), desc(payidPurchases.id))
+    .limit(20);
+}
+
+export async function getPayidPurchasesForAdmin() {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  return db.select({ purchase: payidPurchases, userName: users.name, userEmail: users.email })
+    .from(payidPurchases)
+    .leftJoin(users, eq(payidPurchases.userId, users.id))
+    .orderBy(desc(payidPurchases.createdAt), desc(payidPurchases.id))
+    .limit(50);
+}
+
+export async function reviewPayidPurchase(input: { orderId: number; reviewerId: number; decision: "approved" | "rejected" }) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+
+  return db.transaction(async (tx) => {
+    const order = (await tx.select().from(payidPurchases).where(eq(payidPurchases.id, input.orderId)).for("update").limit(1))[0];
+    if (!order) throw new Error("PayID order not found");
+    if (order.status !== "pending") return { status: order.status, balance: null, alreadyReviewed: true };
+
+    if (input.decision === "rejected") {
+      await tx.update(payidPurchases).set({ status: "rejected", reviewedByUserId: input.reviewerId, reviewedAt: new Date() }).where(eq(payidPurchases.id, input.orderId));
+      return { status: "rejected" as const, balance: null, alreadyReviewed: false };
+    }
+
+    await tx.insert(wallets).values({ userId: order.userId, balance: STARTING_TOKEN_BALANCE }).onDuplicateKeyUpdate({ set: { userId: order.userId } });
+    const wallet = (await tx.select().from(wallets).where(eq(wallets.userId, order.userId)).for("update").limit(1))[0];
+    if (!wallet) throw new Error("Wallet could not be loaded");
+    const nextBalance = wallet.balance + order.tokenAmount;
+    await tx.update(wallets).set({ balance: nextBalance, updatedAt: new Date() }).where(eq(wallets.userId, order.userId));
+    await tx.insert(walletTransactions).values({
+      userId: order.userId,
+      type: "credit",
+      amount: order.tokenAmount,
+      balanceAfter: nextBalance,
+      reason: "payid_purchase",
+      referenceId: `payid:${order.referenceId}`,
+    });
+    await tx.update(payidPurchases).set({ status: "approved", reviewedByUserId: input.reviewerId, reviewedAt: new Date() }).where(eq(payidPurchases.id, input.orderId));
+    return { status: "approved" as const, balance: nextBalance, alreadyReviewed: false };
+  });
 }
 
 export class InsufficientTokensError extends Error {

@@ -41,7 +41,22 @@ export const walletTransactions = mysqlTable("walletTransactions", {
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 });
 
+export const payidPurchases = mysqlTable("payidPurchases", {
+  id: int("id").autoincrement().primaryKey(),
+  userId: int("userId").notNull(),
+  packId: varchar("packId", { length: 32 }).notNull(),
+  tokenAmount: int("tokenAmount").notNull(),
+  priceCents: int("priceCents").notNull(),
+  currency: varchar("currency", { length: 3 }).notNull().default("AUD"),
+  referenceId: varchar("referenceId", { length: 32 }).notNull().unique(),
+  status: mysqlEnum("status", ["pending", "approved", "rejected"]).notNull().default("pending"),
+  reviewedByUserId: int("reviewedByUserId"),
+  reviewedAt: timestamp("reviewedAt"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+});
+
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
 export type Wallet = typeof wallets.$inferSelect;
 export type WalletTransaction = typeof walletTransactions.$inferSelect;
+export type PayidPurchase = typeof payidPurchases.$inferSelect;
