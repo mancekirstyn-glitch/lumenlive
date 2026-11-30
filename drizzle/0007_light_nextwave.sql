@@ -1,0 +1,2 @@
+ALTER TABLE `liveSessionEvents` DROP INDEX `liveSessionEvents_requestId_unique`;--> statement-breakpoint
+CREATE INDEX `liveSessionEvents_request_scope_idx` ON `liveSessionEvents` (`sessionId`,`type`,`requestId`);

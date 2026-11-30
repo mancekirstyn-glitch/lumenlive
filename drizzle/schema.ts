@@ -1,4 +1,4 @@
-import { int, mysqlEnum, mysqlTable, text, timestamp, varchar } from "drizzle-orm/mysql-core";
+import { index, int, mysqlEnum, mysqlTable, text, timestamp, varchar } from "drizzle-orm/mysql-core";
 
 /**
  * Core user table backing auth flow.
@@ -83,6 +83,102 @@ export const payidReviewActions = mysqlTable("payidReviewActions", {
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 });
 
+export const liveSessions = mysqlTable(
+  "liveSessions",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    creatorId: int("creatorId").notNull(),
+    sessionKey: varchar("sessionKey", { length: 64 }).notNull().unique(),
+    creationRequestId: varchar("creationRequestId", { length: 64 }).unique(),
+    title: varchar("title", { length: 160 }).notNull(),
+    category: varchar("category", { length: 64 }).notNull(),
+    status: mysqlEnum("status", [
+      "created",
+      "preparing",
+      "ready",
+      "live",
+      "ending",
+      "ended",
+      "failed",
+    ])
+      .notNull()
+      .default("created"),
+    failureReason: varchar("failureReason", { length: 255 }),
+    startedAt: timestamp("startedAt"),
+    endedAt: timestamp("endedAt"),
+    lastHeartbeatAt: timestamp("lastHeartbeatAt"),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+  },
+  table => ({
+    creatorStatusIdx: index("liveSessions_creator_status_idx").on(
+      table.creatorId,
+      table.status
+    ),
+  })
+);
+
+export const liveBroadcasts = mysqlTable("liveBroadcasts", {
+  id: int("id").autoincrement().primaryKey(),
+  sessionId: int("sessionId").notNull().unique(),
+  provider: varchar("provider", { length: 64 }).notNull(),
+  roomName: varchar("roomName", { length: 128 }).notNull().unique(),
+  providerRoomId: varchar("providerRoomId", { length: 128 }),
+  playbackUrl: varchar("playbackUrl", { length: 512 }),
+  status: mysqlEnum("status", [
+    "provisioning",
+    "ready",
+    "live",
+    "ended",
+    "failed",
+  ])
+    .notNull()
+    .default("provisioning"),
+  failureReason: varchar("failureReason", { length: 255 }),
+  providerMetadata: text("providerMetadata"),
+  startedAt: timestamp("startedAt"),
+  endedAt: timestamp("endedAt"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export const liveSessionEvents = mysqlTable(
+  "liveSessionEvents",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    sessionId: int("sessionId").notNull(),
+    broadcastId: int("broadcastId"),
+    actorUserId: int("actorUserId"),
+    type: mysqlEnum("type", [
+      "session_created",
+      "broadcast_preparing",
+      "broadcast_ready",
+      "session_live",
+      "session_ending",
+      "session_ended",
+      "session_failed",
+      "broadcast_ended",
+      "heartbeat",
+    ]).notNull(),
+    beforeStatus: varchar("beforeStatus", { length: 32 }),
+    afterStatus: varchar("afterStatus", { length: 32 }).notNull(),
+    requestId: varchar("requestId", { length: 64 }),
+    metadata: text("metadata"),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+  },
+  table => ({
+    sessionCreatedIdx: index("liveSessionEvents_session_created_idx").on(
+      table.sessionId,
+      table.createdAt
+    ),
+    requestScopeIdx: index("liveSessionEvents_request_scope_idx").on(
+      table.sessionId,
+      table.type,
+      table.requestId
+    ),
+  })
+);
+
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
 export type Wallet = typeof wallets.$inferSelect;
@@ -90,3 +186,6 @@ export type WalletTransaction = typeof walletTransactions.$inferSelect;
 export type PayidPurchase = typeof payidPurchases.$inferSelect;
 export type PayidSubmission = typeof payidSubmissions.$inferSelect;
 export type PayidReviewAction = typeof payidReviewActions.$inferSelect;
+export type LiveSession = typeof liveSessions.$inferSelect;
+export type LiveBroadcast = typeof liveBroadcasts.$inferSelect;
+export type LiveSessionEvent = typeof liveSessionEvents.$inferSelect;

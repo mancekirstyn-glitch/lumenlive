@@ -2,7 +2,7 @@ import { COOKIE_NAME } from "@shared/const";
 import { PAYID_TOKEN_PACKS } from "@shared/payments";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import { claimPayidPurchase, createPayidPurchase, createPayidSubmission, createTip, getPayidPurchasesForAdmin, getPayidPurchasesForUser, getPayidRecipient, getRecentTips, getWalletSummary, InsufficientTokensError, reviewPayidPurchase } from "./db";
+import { claimPayidPurchase, createLiveSession, createPayidPurchase, createPayidSubmission, createTip, endLiveSession, getLiveSessionForCreator, getPayidPurchasesForAdmin, getPayidPurchasesForUser, getPayidRecipient, getRecentTips, getWalletSummary, InsufficientTokensError, listLiveSessionsForCreator, markLiveSessionLive, prepareLiveBroadcast, reviewPayidPurchase } from "./db";
 import { getSessionCookieOptions } from "./_core/cookies";
 import { systemRouter } from "./_core/systemRouter";
 import { adminProcedure, protectedProcedure, publicProcedure, router } from "./_core/trpc";
@@ -18,6 +18,30 @@ const LIVE_ROOM_CATALOG = {
   juniper: { id: "juniper", roomId: "juniper", name: "Juniper FM" },
 } as const;
 
+function liveProcedureError(error: unknown): TRPCError {
+  const message = error instanceof Error ? error.message : "";
+  if (message.includes("not configured"))
+    return new TRPCError({
+      code: "PRECONDITION_FAILED",
+      message: "Live streaming is not configured yet.",
+    });
+  if (message.includes("not found"))
+    return new TRPCError({
+      code: "NOT_FOUND",
+      message: "That live session could not be found.",
+    });
+  if (
+    message.includes("already") ||
+    message.includes("must be") ||
+    message.includes("required")
+  )
+    return new TRPCError({ code: "BAD_REQUEST", message });
+  return new TRPCError({
+    code: "INTERNAL_SERVER_ERROR",
+    message: "The live session could not be updated.",
+  });
+}
+
 export const appRouter = router({
   system: systemRouter,
   auth: router({
@@ -27,6 +51,84 @@ export const appRouter = router({
       ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 });
       return { success: true } as const;
     }),
+  }),
+  live: router({
+    mySessions: protectedProcedure.query(({ ctx }) =>
+      listLiveSessionsForCreator(ctx.user.id)
+    ),
+    getSession: protectedProcedure
+      .input(z.object({ sessionId: z.number().int().positive() }))
+      .query(async ({ ctx, input }) => {
+        const session = await getLiveSessionForCreator(
+          input.sessionId,
+          ctx.user.id
+        );
+        if (!session)
+          throw new TRPCError({
+            code: "NOT_FOUND",
+            message: "That live session could not be found.",
+          });
+        return session;
+      }),
+    createSession: protectedProcedure
+      .input(
+        z.object({
+          title: z.string().trim().min(1).max(160),
+          category: z.string().trim().min(1).max(64),
+          requestId: z.string().uuid().optional(),
+        })
+      )
+      .mutation(({ ctx, input }) =>
+        createLiveSession({ ...input, creatorId: ctx.user.id })
+      ),
+    prepareBroadcast: protectedProcedure
+      .input(
+        z.object({
+          sessionId: z.number().int().positive(),
+          requestId: z.string().uuid().optional(),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        try {
+          return await prepareLiveBroadcast({
+            ...input,
+            creatorId: ctx.user.id,
+          });
+        } catch (error) {
+          throw liveProcedureError(error);
+        }
+      }),
+    markLive: protectedProcedure
+      .input(
+        z.object({
+          sessionId: z.number().int().positive(),
+          requestId: z.string().uuid().optional(),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        try {
+          return await markLiveSessionLive({
+            ...input,
+            creatorId: ctx.user.id,
+          });
+        } catch (error) {
+          throw liveProcedureError(error);
+        }
+      }),
+    endSession: protectedProcedure
+      .input(
+        z.object({
+          sessionId: z.number().int().positive(),
+          requestId: z.string().uuid().optional(),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        try {
+          return await endLiveSession({ ...input, creatorId: ctx.user.id });
+        } catch (error) {
+          throw liveProcedureError(error);
+        }
+      }),
   }),
   wallet: router({
     summary: protectedProcedure.query(({ ctx }) => getWalletSummary(ctx.user.id)),

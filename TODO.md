@@ -41,4 +41,5 @@
 - [x] Define a provider-neutral adapter for creating broadcasts, issuing publisher/viewer tokens, and ending broadcasts without exposing provider secrets.
 - [x] Add a concrete LiveKit Cloud implementation using server-only credentials, room metadata, bounded room timeouts, and role-scoped short-lived tokens.
 - [x] Keep the adapter disabled until `LIVEKIT_URL`, `LIVEKIT_API_KEY`, and `LIVEKIT_API_SECRET` are configured as server-side secrets.
-- [ ] Connect the adapter to durable live-session and broadcast records, authenticated creator procedures, and viewer playback.
+- [x] Connect the adapter to durable live-session and broadcast records with append-only lifecycle events, transactional creator state transitions, request-idempotent creation/end operations, and protected creator procedures.
+- [ ] Add provider-token endpoints, webhook reconciliation, and real viewer playback.

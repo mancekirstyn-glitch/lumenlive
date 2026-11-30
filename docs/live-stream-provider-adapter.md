@@ -33,7 +33,7 @@ LIVEKIT_API_KEY=...
 LIVEKIT_API_SECRET=...
 ```
 
-The current checkpoint adds the adapter but does not request or store these values. The next integration stage should add authenticated session procedures that call `getLiveStreamProvider()`, persist the provider room ID in `liveBroadcasts`, and return the short-lived tokens to the creator or viewer.
+The current checkpoint does not request or store these values. When configured, protected creator procedures call `getLiveStreamProvider()`, persist the provider room ID and playback URL in `liveBroadcasts`, and record session transitions in the append-only `liveSessionEvents` ledger. Provider tokens, webhook reconciliation, and browser playback remain a later integration stage.
 
 ## Sources
 

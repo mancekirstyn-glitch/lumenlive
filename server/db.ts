@@ -2,9 +2,10 @@ import { and, desc, eq, inArray, lt } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { drizzle } from "drizzle-orm/mysql2";
 import mysql from "mysql2/promise";
-import { InsertUser, payidPurchases, payidReviewActions, payidSubmissions, users, wallets, walletTransactions } from "../drizzle/schema";
+import { InsertUser, liveBroadcasts, liveSessionEvents, liveSessions, payidPurchases, payidReviewActions, payidSubmissions, users, wallets, walletTransactions } from "../drizzle/schema";
 import { PAYID_TOKEN_PACKS, type PayIdPackId } from "@shared/payments";
 import { ENV } from './_core/env';
+import { getLiveStreamProvider } from './live';
 
 const IDLE_TIMEOUT_MS = 240_000;
 const CONNECTION_LOST_CODES = new Set(["PROTOCOL_CONNECTION_LOST", "ECONNRESET", "EPIPE"]);
@@ -367,4 +368,616 @@ export async function createTip(input: {
 
     return { balance: nextBalance, amount: input.amount, creatorName: input.creatorName, alreadyProcessed: false };
   });
+}
+const LIVE_SESSION_ROOM_PREFIX = "lumenlive";
+
+function isDuplicateKeyError(error: unknown) {
+  return (error as { code?: unknown } | null)?.code === "ER_DUP_ENTRY";
+}
+
+function liveRoomName(sessionKey: string) {
+  return `${LIVE_SESSION_ROOM_PREFIX}-${sessionKey}`;
+}
+
+async function getLiveSessionRecord(
+  db: Awaited<ReturnType<typeof getDb>>,
+  sessionId: number,
+  creatorId?: number
+) {
+  if (!db) throw new Error("Database is not available");
+  const conditions =
+    creatorId === undefined
+      ? eq(liveSessions.id, sessionId)
+      : and(
+          eq(liveSessions.id, sessionId),
+          eq(liveSessions.creatorId, creatorId)
+        );
+  const row = (
+    await db
+      .select({ session: liveSessions, broadcast: liveBroadcasts })
+      .from(liveSessions)
+      .leftJoin(liveBroadcasts, eq(liveBroadcasts.sessionId, liveSessions.id))
+      .where(conditions)
+      .limit(1)
+  )[0];
+  return row ? { session: row.session, broadcast: row.broadcast } : null;
+}
+
+async function getLiveSessionRecordByRequestId(
+  db: Awaited<ReturnType<typeof getDb>>,
+  requestId: string,
+  creatorId: number
+) {
+  if (!db) throw new Error("Database is not available");
+  const row = (
+    await db
+      .select({ session: liveSessions, broadcast: liveBroadcasts })
+      .from(liveSessions)
+      .leftJoin(liveBroadcasts, eq(liveBroadcasts.sessionId, liveSessions.id))
+      .where(
+        and(
+          eq(liveSessions.creationRequestId, requestId),
+          eq(liveSessions.creatorId, creatorId)
+        )
+      )
+      .limit(1)
+  )[0];
+  return row ? { session: row.session, broadcast: row.broadcast } : null;
+}
+
+export async function createLiveSession(input: {
+  creatorId: number;
+  title: string;
+  category: string;
+  requestId?: string;
+}) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  const title = input.title.trim();
+  const category = input.category.trim();
+  if (!title || !category)
+    throw new Error("A live session title and category are required");
+
+  try {
+    return await db.transaction(async tx => {
+      if (input.requestId) {
+        const existing = (
+          await tx
+            .select({ session: liveSessions, broadcast: liveBroadcasts })
+            .from(liveSessions)
+            .leftJoin(
+              liveBroadcasts,
+              eq(liveBroadcasts.sessionId, liveSessions.id)
+            )
+            .where(
+              and(
+                eq(liveSessions.creationRequestId, input.requestId),
+                eq(liveSessions.creatorId, input.creatorId)
+              )
+            )
+            .limit(1)
+        )[0];
+        if (existing)
+          return { session: existing.session, broadcast: existing.broadcast };
+      }
+
+      const sessionKey = `${LIVE_SESSION_ROOM_PREFIX}-${randomUUID().replace(/-/g, "").slice(0, 24)}`;
+      await tx.insert(liveSessions).values({
+        creatorId: input.creatorId,
+        sessionKey,
+        creationRequestId: input.requestId ?? null,
+        title,
+        category,
+        status: "created",
+      });
+      const session = (
+        await tx
+          .select()
+          .from(liveSessions)
+          .where(eq(liveSessions.sessionKey, sessionKey))
+          .limit(1)
+      )[0];
+      if (!session) throw new Error("Live session could not be created");
+      await tx.insert(liveSessionEvents).values({
+        sessionId: session.id,
+        actorUserId: input.creatorId,
+        type: "session_created",
+        beforeStatus: null,
+        afterStatus: "created",
+        requestId: input.requestId ?? null,
+        metadata: JSON.stringify({ title, category }),
+      });
+      return { session, broadcast: null };
+    });
+  } catch (error) {
+    if (input.requestId && isDuplicateKeyError(error)) {
+      const existing = await getLiveSessionRecordByRequestId(
+        db,
+        input.requestId,
+        input.creatorId
+      );
+      if (existing) return existing;
+    }
+    throw error;
+  }
+}
+
+export async function getLiveSessionForCreator(
+  sessionId: number,
+  creatorId: number
+) {
+  const db = await getDb();
+  return getLiveSessionRecord(db, sessionId, creatorId);
+}
+
+export async function listLiveSessionsForCreator(creatorId: number) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  return db
+    .select({ session: liveSessions, broadcast: liveBroadcasts })
+    .from(liveSessions)
+    .leftJoin(liveBroadcasts, eq(liveBroadcasts.sessionId, liveSessions.id))
+    .where(eq(liveSessions.creatorId, creatorId))
+    .orderBy(desc(liveSessions.createdAt), desc(liveSessions.id))
+    .limit(20);
+}
+
+export async function prepareLiveBroadcast(input: {
+  sessionId: number;
+  creatorId: number;
+  requestId?: string;
+}) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+
+  const provider = getLiveStreamProvider();
+  if (!provider) throw new Error("Live streaming provider is not configured");
+
+  const prepared = await db.transaction(async tx => {
+    const row = (
+      await tx
+        .select({ session: liveSessions, broadcast: liveBroadcasts })
+        .from(liveSessions)
+        .leftJoin(liveBroadcasts, eq(liveBroadcasts.sessionId, liveSessions.id))
+        .where(
+          and(
+            eq(liveSessions.id, input.sessionId),
+            eq(liveSessions.creatorId, input.creatorId)
+          )
+        )
+        .for("update")
+        .limit(1)
+    )[0];
+    if (!row) throw new Error("Live session not found");
+    if (row.session.status === "ended" || row.session.status === "ending")
+      throw new Error("Live session is already ending or ended");
+    if (row.session.status === "ready" || row.session.status === "live")
+      return row;
+    if (input.requestId) {
+      const existingEvent = (
+        await tx
+          .select()
+          .from(liveSessionEvents)
+          .where(
+            and(
+              eq(liveSessionEvents.requestId, input.requestId),
+              eq(liveSessionEvents.sessionId, input.sessionId),
+              eq(liveSessionEvents.type, "broadcast_preparing")
+            )
+          )
+          .limit(1)
+      )[0];
+      if (existingEvent) return row;
+    }
+    await tx
+      .update(liveSessions)
+      .set({ status: "preparing", failureReason: null, updatedAt: new Date() })
+      .where(eq(liveSessions.id, row.session.id));
+    await tx.insert(liveSessionEvents).values({
+      sessionId: row.session.id,
+      broadcastId: row.broadcast?.id ?? null,
+      actorUserId: input.creatorId,
+      type: "broadcast_preparing",
+      beforeStatus: row.session.status,
+      afterStatus: "preparing",
+      requestId: input.requestId ?? null,
+    });
+    return {
+      ...row,
+      session: { ...row.session, status: "preparing" as const },
+    };
+  });
+
+  if (
+    prepared.broadcast?.status === "ready" ||
+    prepared.broadcast?.status === "live"
+  )
+    return prepared;
+
+  let createdRoomName: string | null = null;
+  try {
+    const broadcast = await provider.createBroadcast({
+      roomName: liveRoomName(prepared.session.sessionKey),
+      sessionId: String(prepared.session.id),
+      title: prepared.session.title,
+      category: prepared.session.category,
+    });
+    createdRoomName = broadcast.roomName;
+
+    const current = (
+      await db
+        .select()
+        .from(liveSessions)
+        .where(
+          and(
+            eq(liveSessions.id, input.sessionId),
+            eq(liveSessions.creatorId, input.creatorId)
+          )
+        )
+        .limit(1)
+    )[0];
+    if (!current) throw new Error("Live session not found");
+    if (current.status === "ended" || current.status === "ending") {
+      await provider.endBroadcast(broadcast.roomName);
+      return getLiveSessionRecord(db, input.sessionId, input.creatorId);
+    }
+
+    const saved = await db.transaction(async tx => {
+      const lockedCurrent = (
+        await tx
+          .select()
+          .from(liveSessions)
+          .where(
+            and(
+              eq(liveSessions.id, input.sessionId),
+              eq(liveSessions.creatorId, input.creatorId)
+            )
+          )
+          .for("update")
+          .limit(1)
+      )[0];
+      if (!lockedCurrent) throw new Error("Live session not found");
+      if (lockedCurrent.status === "ended" || lockedCurrent.status === "ending") {
+        return { cancelled: true as const };
+      }
+      await tx
+        .insert(liveBroadcasts)
+        .values({
+          sessionId: lockedCurrent.id,
+          provider: broadcast.provider,
+          roomName: broadcast.roomName,
+          providerRoomId: broadcast.providerRoomId,
+          playbackUrl: broadcast.playbackUrl,
+          status: "ready",
+        })
+        .onDuplicateKeyUpdate({
+          set: {
+            provider: broadcast.provider,
+            roomName: broadcast.roomName,
+            providerRoomId: broadcast.providerRoomId,
+            playbackUrl: broadcast.playbackUrl,
+            status: "ready",
+            failureReason: null,
+            updatedAt: new Date(),
+          },
+        });
+      const savedBroadcast = (
+        await tx
+          .select()
+          .from(liveBroadcasts)
+          .where(eq(liveBroadcasts.sessionId, lockedCurrent.id))
+          .limit(1)
+      )[0];
+      if (!savedBroadcast) throw new Error("Live broadcast could not be saved");
+      await tx
+        .update(liveSessions)
+        .set({ status: "ready", failureReason: null, updatedAt: new Date() })
+        .where(eq(liveSessions.id, lockedCurrent.id));
+      await tx.insert(liveSessionEvents).values({
+        sessionId: lockedCurrent.id,
+        broadcastId: savedBroadcast.id,
+        actorUserId: input.creatorId,
+        type: "broadcast_ready",
+        beforeStatus: "preparing",
+        afterStatus: "ready",
+        metadata: JSON.stringify({
+          provider: broadcast.provider,
+          providerRoomId: broadcast.providerRoomId,
+        }),
+      });
+      return {
+        session: { ...lockedCurrent, status: "ready" as const, failureReason: null },
+        broadcast: savedBroadcast,
+      };
+    });
+    if ("cancelled" in saved) {
+      await provider.endBroadcast(broadcast.roomName);
+      return getLiveSessionRecord(db, input.sessionId, input.creatorId);
+    }
+    return saved;
+  } catch (error) {
+    if (createdRoomName) {
+      try {
+        await provider.endBroadcast(createdRoomName);
+      } catch {
+        // Preserve the original provider or persistence error for the caller.
+      }
+    }
+    const reason =
+      error instanceof Error
+        ? error.message.slice(0, 255)
+        : "Provider broadcast preparation failed";
+    await db.transaction(async tx => {
+      const current = (
+        await tx
+          .select({ session: liveSessions, broadcast: liveBroadcasts })
+          .from(liveSessions)
+          .leftJoin(
+            liveBroadcasts,
+            eq(liveBroadcasts.sessionId, liveSessions.id)
+          )
+          .where(eq(liveSessions.id, input.sessionId))
+          .for("update")
+          .limit(1)
+      )[0];
+      if (!current || current.session.status === "ended" || current.session.status === "ending") return;
+      await tx
+        .update(liveSessions)
+        .set({ status: "failed", failureReason: reason, updatedAt: new Date() })
+        .where(eq(liveSessions.id, current.session.id));
+      if (current.broadcast)
+        await tx
+          .update(liveBroadcasts)
+          .set({
+            status: "failed",
+            failureReason: reason,
+            updatedAt: new Date(),
+          })
+          .where(eq(liveBroadcasts.id, current.broadcast.id));
+      await tx.insert(liveSessionEvents).values({
+        sessionId: current.session.id,
+        broadcastId: current.broadcast?.id ?? null,
+        actorUserId: input.creatorId,
+        type: "session_failed",
+        beforeStatus: current.session.status,
+        afterStatus: "failed",
+        metadata: JSON.stringify({ reason }),
+      });
+    });
+    throw error;
+  }
+}
+
+export async function markLiveSessionLive(input: {
+  sessionId: number;
+  creatorId: number;
+  requestId?: string;
+}) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  return db.transaction(async tx => {
+    const row = (
+      await tx
+        .select({ session: liveSessions, broadcast: liveBroadcasts })
+        .from(liveSessions)
+        .leftJoin(liveBroadcasts, eq(liveBroadcasts.sessionId, liveSessions.id))
+        .where(
+          and(
+            eq(liveSessions.id, input.sessionId),
+            eq(liveSessions.creatorId, input.creatorId)
+          )
+        )
+        .for("update")
+        .limit(1)
+    )[0];
+    if (!row) throw new Error("Live session not found");
+    if (input.requestId) {
+      const existingEvent = (
+        await tx
+          .select()
+          .from(liveSessionEvents)
+          .where(
+            and(
+              eq(liveSessionEvents.requestId, input.requestId),
+              eq(liveSessionEvents.sessionId, input.sessionId),
+              eq(liveSessionEvents.type, "session_live")
+            )
+          )
+          .limit(1)
+      )[0];
+      if (existingEvent) return row;
+    }
+    if (row.session.status === "live") return row;
+    if (row.session.status !== "ready" || !row.broadcast)
+      throw new Error("The provider broadcast must be ready before going live");
+    const now = new Date();
+    await tx
+      .update(liveSessions)
+      .set({
+        status: "live",
+        startedAt: row.session.startedAt ?? now,
+        updatedAt: now,
+      })
+      .where(eq(liveSessions.id, row.session.id));
+    await tx
+      .update(liveBroadcasts)
+      .set({
+        status: "live",
+        startedAt: row.broadcast.startedAt ?? now,
+        updatedAt: now,
+      })
+      .where(eq(liveBroadcasts.id, row.broadcast.id));
+    await tx.insert(liveSessionEvents).values({
+      sessionId: row.session.id,
+      broadcastId: row.broadcast.id,
+      actorUserId: input.creatorId,
+      type: "session_live",
+      beforeStatus: row.session.status,
+      afterStatus: "live",
+      requestId: input.requestId ?? null,
+    });
+    return {
+      session: {
+        ...row.session,
+        status: "live" as const,
+        startedAt: row.session.startedAt ?? now,
+      },
+      broadcast: {
+        ...row.broadcast,
+        status: "live" as const,
+        startedAt: row.broadcast.startedAt ?? now,
+      },
+    };
+  });
+}
+
+export async function endLiveSession(input: {
+  sessionId: number;
+  creatorId: number;
+  requestId?: string;
+}) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  const provider = getLiveStreamProvider();
+  if (!provider) throw new Error("Live streaming provider is not configured");
+
+  const ending = await db.transaction(async tx => {
+    const row = (
+      await tx
+        .select({ session: liveSessions, broadcast: liveBroadcasts })
+        .from(liveSessions)
+        .leftJoin(liveBroadcasts, eq(liveBroadcasts.sessionId, liveSessions.id))
+        .where(
+          and(
+            eq(liveSessions.id, input.sessionId),
+            eq(liveSessions.creatorId, input.creatorId)
+          )
+        )
+        .for("update")
+        .limit(1)
+    )[0];
+    if (!row) throw new Error("Live session not found");
+    if (row.session.status === "ended") return row;
+    if (input.requestId) {
+      const existingEvent = (
+        await tx
+          .select()
+          .from(liveSessionEvents)
+          .where(
+            and(
+              eq(liveSessionEvents.requestId, input.requestId),
+              eq(liveSessionEvents.sessionId, input.sessionId),
+              eq(liveSessionEvents.type, "session_ending")
+            )
+          )
+          .limit(1)
+      )[0];
+      if (existingEvent && row.session.status !== "ending") return row;
+    }
+    if (row.session.status !== "ending") {
+      await tx
+        .update(liveSessions)
+        .set({ status: "ending", updatedAt: new Date() })
+        .where(eq(liveSessions.id, row.session.id));
+      await tx.insert(liveSessionEvents).values({
+        sessionId: row.session.id,
+        broadcastId: row.broadcast?.id ?? null,
+        actorUserId: input.creatorId,
+        type: "session_ending",
+        beforeStatus: row.session.status,
+        afterStatus: "ending",
+        requestId: input.requestId ?? null,
+      });
+    }
+    return { ...row, session: { ...row.session, status: "ending" as const } };
+  });
+
+  if (ending.session.status === "ended") return ending;
+  try {
+    if (ending.broadcast)
+      await provider.endBroadcast(ending.broadcast.roomName);
+    return await db.transaction(async tx => {
+      const current = (
+        await tx
+          .select({ session: liveSessions, broadcast: liveBroadcasts })
+          .from(liveSessions)
+          .leftJoin(
+            liveBroadcasts,
+            eq(liveBroadcasts.sessionId, liveSessions.id)
+          )
+          .where(eq(liveSessions.id, input.sessionId))
+          .for("update")
+          .limit(1)
+      )[0];
+      if (!current) throw new Error("Live session not found");
+      if (current.session.status === "ended") return current;
+      const now = new Date();
+      await tx
+        .update(liveSessions)
+        .set({ status: "ended", endedAt: now, updatedAt: now })
+        .where(eq(liveSessions.id, current.session.id));
+      if (current.broadcast)
+        await tx
+          .update(liveBroadcasts)
+          .set({ status: "ended", endedAt: now, updatedAt: now })
+          .where(eq(liveBroadcasts.id, current.broadcast.id));
+      await tx.insert(liveSessionEvents).values({
+        sessionId: current.session.id,
+        broadcastId: current.broadcast?.id ?? null,
+        actorUserId: input.creatorId,
+        type: "session_ended",
+        beforeStatus: current.session.status,
+        afterStatus: "ended",
+      });
+      return {
+        session: { ...current.session, status: "ended" as const, endedAt: now },
+        broadcast: current.broadcast
+          ? { ...current.broadcast, status: "ended" as const, endedAt: now }
+          : null,
+      };
+    });
+  } catch (error) {
+    const reason =
+      error instanceof Error
+        ? error.message.slice(0, 255)
+        : "Provider broadcast shutdown failed";
+    await db.transaction(async tx => {
+      const current = (
+        await tx
+          .select({ session: liveSessions, broadcast: liveBroadcasts })
+          .from(liveSessions)
+          .leftJoin(
+            liveBroadcasts,
+            eq(liveBroadcasts.sessionId, liveSessions.id)
+          )
+          .where(eq(liveSessions.id, input.sessionId))
+          .for("update")
+          .limit(1)
+      )[0];
+      if (!current || current.session.status === "ended") return;
+      await tx
+        .update(liveSessions)
+        .set({ status: "failed", failureReason: reason, updatedAt: new Date() })
+        .where(eq(liveSessions.id, current.session.id));
+      if (current.broadcast)
+        await tx
+          .update(liveBroadcasts)
+          .set({
+            status: "failed",
+            failureReason: reason,
+            updatedAt: new Date(),
+          })
+          .where(eq(liveBroadcasts.id, current.broadcast.id));
+      await tx.insert(liveSessionEvents).values({
+        sessionId: current.session.id,
+        broadcastId: current.broadcast?.id ?? null,
+        actorUserId: input.creatorId,
+        type: "session_failed",
+        beforeStatus: current.session.status,
+        afterStatus: "failed",
+        metadata: JSON.stringify({ reason }),
+      });
+    });
+    throw error;
+  }
 }
