@@ -31,3 +31,8 @@
 - [x] Let an admin claim a pending order into under_review before approval or rejection, prevent another admin from acting on a claimed order, and preserve request IDs in the audit trail.
 - [x] Serve the admin verification queue with server-side pagination and expose lifecycle states including pending, under_review, approved, rejected, and expired.
 - [x] Backfill expiry timestamps for legacy orders from their creation time so the lifecycle rules remain safe after migration.
+
+## Creator live-stream studio MVP
+- [x] Add a creator-facing Go live studio with camera and microphone permission flow, mirrored browser preview, device toggles, stream title, and category selection.
+- [x] Add local broadcast lifecycle controls so a creator can enter a live state and end the broadcast cleanly with media tracks released.
+- [x] Clearly identify that this stage provides browser capture and studio state only; public multi-viewer video delivery requires the next WebRTC or streaming-provider integration.

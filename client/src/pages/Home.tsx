@@ -1,10 +1,11 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { startLogin } from "@/const";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { trpc } from "@/lib/trpc";
 import { formatAud } from "@shared/payments";
 import {
   Bell,
+  Camera,
   ChevronDown,
   ChevronRight,
   CircleHelp,
@@ -17,17 +18,20 @@ import {
   LogOut,
   MessageCircle,
   Mic2,
+  MicOff,
   MoreHorizontal,
   Radio,
   ReceiptText,
   Search,
   Send,
   Settings2,
+  Square,
   Sparkles,
   Star,
   Tv2,
   Users,
   Video,
+  VideoOff,
   WandSparkles,
   X,
   Zap,
@@ -214,6 +218,16 @@ export default function Home() {
   const [activeNav, setActiveNav] = useState("Discover");
   const [walletOpen, setWalletOpen] = useState(false);
   const [purchaseOpen, setPurchaseOpen] = useState(false);
+  const [studioOpen, setStudioOpen] = useState(false);
+  const [broadcasting, setBroadcasting] = useState(false);
+  const [broadcastTitle, setBroadcastTitle] = useState("Late-night signal");
+  const [broadcastCategory, setBroadcastCategory] = useState("Music");
+  const [mediaStreamReady, setMediaStreamReady] = useState(false);
+  const [cameraEnabled, setCameraEnabled] = useState(true);
+  const [microphoneEnabled, setMicrophoneEnabled] = useState(true);
+  const [studioError, setStudioError] = useState("");
+  const studioVideoRef = useRef<HTMLVideoElement>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
   const [activePayidOrder, setActivePayidOrder] = useState<{ id: number; referenceId: string; tokenAmount: number; priceCents: number; status: string } | null>(null);
   const [evidenceSenderName, setEvidenceSenderName] = useState("");
   const [evidenceBankReference, setEvidenceBankReference] = useState("");
@@ -222,6 +236,14 @@ export default function Home() {
 
   const activeCreator = creators.find((creator) => creator.id === activeCreatorId) ?? creators[0];
   const roomTipsQuery = trpc.wallet.recentTips.useQuery({ roomId: activeCreatorId });
+
+  useEffect(() => {
+    if (studioVideoRef.current && mediaStreamRef.current) studioVideoRef.current.srcObject = mediaStreamRef.current;
+  }, [studioOpen, mediaStreamReady]);
+
+  useEffect(() => () => {
+    mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
+  }, []);
 
   const filteredCreators = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
@@ -271,6 +293,79 @@ export default function Home() {
     }
     setWalletOpen(false);
     setPurchaseOpen(true);
+  };
+
+  const openLiveStudio = () => {
+    if (!isAuthenticated) {
+      showNotice("Sign in to start a live room");
+      handleLogin();
+      return;
+    }
+    setStudioError("");
+    setStudioOpen(true);
+  };
+
+  const closeLiveStudio = () => {
+    if (broadcasting) {
+      setStudioOpen(false);
+      return;
+    }
+    mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
+    mediaStreamRef.current = null;
+    setMediaStreamReady(false);
+    setStudioOpen(false);
+  };
+
+  const startMediaPreview = async () => {
+    setStudioError("");
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setStudioError("Camera preview is not available in this browser or connection.");
+      return;
+    }
+    try {
+      mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      mediaStreamRef.current = stream;
+      setCameraEnabled(stream.getVideoTracks().some((track) => track.enabled));
+      setMicrophoneEnabled(stream.getAudioTracks().some((track) => track.enabled));
+      setMediaStreamReady(true);
+    } catch {
+      setStudioError("Camera and microphone access was blocked. Allow access in your browser to preview your stream.");
+    }
+  };
+
+  const toggleCamera = () => {
+    const nextEnabled = !cameraEnabled;
+    mediaStreamRef.current?.getVideoTracks().forEach((track) => { track.enabled = nextEnabled; });
+    setCameraEnabled(nextEnabled);
+  };
+
+  const toggleMicrophone = () => {
+    const nextEnabled = !microphoneEnabled;
+    mediaStreamRef.current?.getAudioTracks().forEach((track) => { track.enabled = nextEnabled; });
+    setMicrophoneEnabled(nextEnabled);
+  };
+
+  const startBroadcast = () => {
+    if (!mediaStreamReady) {
+      setStudioError("Start the camera preview before going live.");
+      return;
+    }
+    if (!broadcastTitle.trim()) {
+      setStudioError("Add a title so viewers know what is happening in your room.");
+      return;
+    }
+    setBroadcasting(true);
+    showNotice("Your live studio is on — public delivery is the next streaming stage");
+  };
+
+  const stopBroadcast = () => {
+    setBroadcasting(false);
+    mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
+    mediaStreamRef.current = null;
+    setMediaStreamReady(false);
+    setStudioOpen(false);
+    showNotice("Broadcast ended");
   };
 
   const createPayidOrder = (packId: "spark" | "orbit" | "nebula") => {
@@ -398,7 +493,7 @@ export default function Home() {
               </div>}
             </div>}
             {!authLoading && !isAuthenticated && <button className="login-button" onClick={handleLogin}><LogIn size={15} /> Sign in</button>}
-            <button className="start-button"><Video size={15} /> Go live</button>
+            <button className={`start-button ${broadcasting ? "is-broadcasting" : ""}`} onClick={openLiveStudio}><Video size={15} /> {broadcasting ? "Live studio" : "Go live"}</button>
           </div>
         </header>
 
@@ -472,6 +567,21 @@ export default function Home() {
           <footer className="page-footer"><span className="footer-mark"><span className="brand-orbit small" /> lumen live</span><span>Made for the curious.</span><span className="footer-links">Community guidelines&nbsp;&nbsp; · &nbsp;&nbsp;Privacy&nbsp;&nbsp; · &nbsp;&nbsp;About</span></footer>
         </div>
       </main>
+
+      {studioOpen && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeLiveStudio(); }}>
+        <section className="studio-modal" role="dialog" aria-modal="true" aria-labelledby="studio-title">
+          {!broadcasting && <button className="modal-close" onClick={closeLiveStudio} aria-label="Close live studio"><X size={17} /></button>}
+          <div className="modal-heading"><span className="eyebrow accent-eyebrow"><Radio size={12} /> Creator studio</span><h2 id="studio-title">Set your room <em>in motion.</em></h2><p>Preview your camera and microphone, set the room mood, and prepare your broadcast.</p></div>
+          <div className="studio-preview-wrap">
+            {mediaStreamReady ? <video ref={studioVideoRef} className="studio-preview" autoPlay muted playsInline /> : <div className="studio-placeholder"><Camera size={28} /><strong>Camera preview is off</strong><span>Allow access to check your framing before going live.</span><button className="studio-preview-button" onClick={startMediaPreview}>Enable camera &amp; microphone</button></div>}
+            <div className="studio-preview-overlay"><span className={`studio-live-pill ${broadcasting ? "is-live" : ""}`}><i /> {broadcasting ? "LIVE ON THIS DEVICE" : "STUDIO PREVIEW"}</span><span className="studio-encryption-note">Browser media only</span></div>
+          </div>
+          <div className="studio-device-controls"><button className={`studio-device-button ${cameraEnabled ? "is-on" : "is-off"}`} onClick={toggleCamera} disabled={!mediaStreamReady}>{cameraEnabled ? <Camera size={15} /> : <VideoOff size={15} />} {cameraEnabled ? "Camera on" : "Camera off"}</button><button className={`studio-device-button ${microphoneEnabled ? "is-on" : "is-off"}`} onClick={toggleMicrophone} disabled={!mediaStreamReady}>{microphoneEnabled ? <Mic2 size={15} /> : <MicOff size={15} />} {microphoneEnabled ? "Mic on" : "Mic muted"}</button></div>
+          <div className="studio-form"><label>Room title<input value={broadcastTitle} onChange={(event) => setBroadcastTitle(event.target.value)} maxLength={80} placeholder="What are you making tonight?" /></label><label>Category<select value={broadcastCategory} onChange={(event) => setBroadcastCategory(event.target.value)}>{categories.filter((category) => category !== "All rooms").map((category) => <option key={category}>{category}</option>)}</select></label></div>
+          {studioError && <div className="studio-error"><CircleHelp size={15} /> {studioError}</div>}
+          <div className="studio-actions">{broadcasting ? <button className="studio-stop-button" onClick={stopBroadcast}><Square size={15} /> End broadcast</button> : <button className="studio-go-button" onClick={startBroadcast} disabled={!mediaStreamReady}><Radio size={15} /> Go live</button>}<span className="studio-provider-note">Public multi-viewer delivery connects in the streaming-provider stage.</span></div>
+        </section>
+      </div>}
 
       {purchaseOpen && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setPurchaseOpen(false); }}>
         <section className="payid-modal" role="dialog" aria-modal="true" aria-labelledby="payid-title">
