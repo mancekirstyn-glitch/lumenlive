@@ -195,11 +195,13 @@ export default function Home() {
   const walletQuery = trpc.wallet.summary.useQuery(undefined, { enabled: isAuthenticated });
   const payidCatalogQuery = trpc.wallet.payidCatalog.useQuery();
   const payidOrdersQuery = trpc.wallet.myPayidOrders.useQuery(undefined, { enabled: isAuthenticated });
-  const adminPayidOrdersQuery = trpc.admin.payidOrders.useQuery(undefined, { enabled: user?.role === "admin" });
+  const [adminPage, setAdminPage] = useState(1);
+  const adminPayidOrdersQuery = trpc.admin.payidOrders.useQuery({ page: adminPage, pageSize: 10 }, { enabled: user?.role === "admin" });
   const tipMutation = trpc.wallet.tip.useMutation();
   const createPayidOrderMutation = trpc.wallet.createPayidOrder.useMutation();
   const submitPayidEvidenceMutation = trpc.wallet.submitPayidEvidence.useMutation();
   const reviewPayidOrderMutation = trpc.admin.reviewPayidOrder.useMutation();
+  const claimPayidOrderMutation = trpc.admin.claimPayidOrder.useMutation();
   const [activeCategory, setActiveCategory] = useState("All rooms");
   const [query, setQuery] = useState("");
   const [activeCreatorId, setActiveCreatorId] = useState("mira");
@@ -309,6 +311,16 @@ export default function Home() {
         showNotice(decision === "approved" ? "Transfer approved and tokens credited" : "Transfer marked rejected");
       },
       onError: (error) => showNotice(error.message || "That order could not be reviewed"),
+    });
+  };
+
+  const claimPayidOrder = (orderId: number) => {
+    claimPayidOrderMutation.mutate({ orderId, requestId: crypto.randomUUID() }, {
+      onSuccess: () => {
+        adminPayidOrdersQuery.refetch();
+        showNotice("Order claimed for your review");
+      },
+      onError: (error) => showNotice(error.message || "That order could not be claimed"),
     });
   };
 
@@ -439,20 +451,22 @@ export default function Home() {
           </section>
 
           {user?.role === "admin" && <section className="admin-payid-panel">
-            <div className="browse-heading"><div><p className="eyebrow accent-eyebrow"><ReceiptText size={12} /> Admin review</p><h2>PayID verification queue</h2></div><span className="admin-queue-count">{(adminPayidOrdersQuery.data ?? []).filter(({ purchase }) => purchase.status === "pending").length} pending</span></div>
+            <div className="browse-heading"><div><p className="eyebrow accent-eyebrow"><ReceiptText size={12} /> Admin review</p><h2>PayID verification queue</h2></div><span className="admin-queue-count">{(adminPayidOrdersQuery.data?.items ?? []).filter(({ purchase }) => purchase.status === "pending").length} pending</span></div>
             <div className="admin-order-list">
               {adminPayidOrdersQuery.isLoading && <div className="admin-empty">Loading purchase orders…</div>}
-              {!adminPayidOrdersQuery.isLoading && !(adminPayidOrdersQuery.data ?? []).length && <div className="admin-empty">No PayID purchase orders yet.</div>}
-              {(adminPayidOrdersQuery.data ?? []).map(({ purchase, userName, userEmail, submissions, audit }) => <div className="admin-order-row" key={purchase.id}>
+              {!adminPayidOrdersQuery.isLoading && !(adminPayidOrdersQuery.data?.items ?? []).length && <div className="admin-empty">No PayID purchase orders on this page.</div>}
+              {(adminPayidOrdersQuery.data?.items ?? []).map(({ purchase, userName, userEmail, submissions, audit }) => <div className="admin-order-row" key={purchase.id}>
                 <div className="admin-order-main"><strong>{userName || userEmail || `User #${purchase.userId}`}</strong><span>{purchase.packId.toUpperCase()} · {purchase.tokenAmount.toLocaleString()} tokens · {formatAud(purchase.priceCents)}</span></div>
                 <div className="admin-order-reference"><code>{purchase.referenceId}</code>{submissions?.[0] && <span className="evidence-badge">Evidence submitted</span>}</div><span className={`order-status ${purchase.status}`}>{purchase.status}</span>
-                {purchase.status === "pending" && <div className="admin-order-actions"><button className="approve-button" disabled={reviewPayidOrderMutation.isPending} onClick={() => reviewPayidOrder(purchase.id, "approved")}>Approve</button><button className="reject-button" disabled={reviewPayidOrderMutation.isPending} onClick={() => reviewPayidOrder(purchase.id, "rejected")}>Reject</button></div>}
+                {purchase.status === "pending" && <div className="admin-order-actions"><button className="approve-button" disabled={claimPayidOrderMutation.isPending} onClick={() => claimPayidOrder(purchase.id)}>Claim for review</button></div>}
+                {purchase.status === "under_review" && <div className="admin-order-actions"><button className="approve-button" disabled={reviewPayidOrderMutation.isPending || claimPayidOrderMutation.isPending} onClick={() => reviewPayidOrder(purchase.id, "approved")}>Approve</button><button className="reject-button" disabled={reviewPayidOrderMutation.isPending || claimPayidOrderMutation.isPending} onClick={() => reviewPayidOrder(purchase.id, "rejected")}>Reject</button></div>}
                 {(submissions?.[0] || audit?.length) && <div className="admin-order-details">
                   {submissions?.[0] && <div className="evidence-summary"><span className="eyebrow">Transfer evidence</span><span>{formatAud(submissions[0].claimedAmountCents)} claimed{submissions[0].transferredAt ? ` · ${new Date(submissions[0].transferredAt).toLocaleString()}` : ""}</span>{submissions[0].senderName && <span>Sender: {submissions[0].senderName}</span>}{submissions[0].bankReference && <span>Bank reference: {submissions[0].bankReference}</span>}{submissions[0].evidenceNote && <span>Note: {submissions[0].evidenceNote}</span>}</div>}
                   {audit?.length ? <div className="audit-summary"><span className="eyebrow">Immutable review log</span>{audit.slice(0, 4).map((entry) => <span key={entry.id}>{entry.action} · {entry.beforeStatus} → {entry.afterStatus} · {new Date(entry.createdAt).toLocaleString()}{entry.note ? ` · ${entry.note}` : ""}</span>)}</div> : null}
                 </div>}
               </div>)}
             </div>
+            {(adminPayidOrdersQuery.data?.page ?? 1) > 1 || adminPayidOrdersQuery.data?.hasMore ? <div className="admin-pagination"><button className="secondary-modal-button" disabled={adminPage <= 1 || adminPayidOrdersQuery.isFetching} onClick={() => setAdminPage((page) => Math.max(1, page - 1))}>Previous</button><span>Page {adminPayidOrdersQuery.data?.page ?? adminPage}</span><button className="secondary-modal-button" disabled={!adminPayidOrdersQuery.data?.hasMore || adminPayidOrdersQuery.isFetching} onClick={() => setAdminPage((page) => page + 1)}>Next</button></div> : null}
           </section>}
 
           <footer className="page-footer"><span className="footer-mark"><span className="brand-orbit small" /> lumen live</span><span>Made for the curious.</span><span className="footer-links">Community guidelines&nbsp;&nbsp; · &nbsp;&nbsp;Privacy&nbsp;&nbsp; · &nbsp;&nbsp;About</span></footer>

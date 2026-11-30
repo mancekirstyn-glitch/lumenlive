@@ -25,3 +25,9 @@
 - [x] Add a protected purchase-order history showing pending, approved, and rejected transfer requests.
 - [x] Add an admin-only verification panel that approves or rejects PayID transfers and credits approved tokens exactly once.
 - [x] Keep the PayID recipient configurable through PAYID_RECIPIENT and never direct users to a placeholder payment address.
+
+## PayID review lifecycle hardening
+- [x] Give each new PayID order a bounded 24-hour review window and mark stale pending or under-review orders as expired with an immutable audit action.
+- [x] Let an admin claim a pending order into under_review before approval or rejection, prevent another admin from acting on a claimed order, and preserve request IDs in the audit trail.
+- [x] Serve the admin verification queue with server-side pagination and expose lifecycle states including pending, under_review, approved, rejected, and expired.
+- [x] Backfill expiry timestamps for legacy orders from their creation time so the lifecycle rules remain safe after migration.

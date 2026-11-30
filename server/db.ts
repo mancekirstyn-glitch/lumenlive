@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, lt } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { drizzle } from "drizzle-orm/mysql2";
 import mysql from "mysql2/promise";
@@ -9,6 +9,7 @@ import { ENV } from './_core/env';
 const IDLE_TIMEOUT_MS = 240_000;
 const CONNECTION_LOST_CODES = new Set(["PROTOCOL_CONNECTION_LOST", "ECONNRESET", "EPIPE"]);
 export const STARTING_TOKEN_BALANCE = 500;
+const PAYID_ORDER_EXPIRY_MS = 24 * 60 * 60 * 1000;
 
 function isConnectionLost(error: unknown): boolean {
   const code = (error as { code?: unknown } | null)?.code;
@@ -173,7 +174,7 @@ export async function createPayidPurchase(userId: number, packId: PayIdPackId) {
 
   const referenceId = `LUMEN-${randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase()}`;
   const order = await db.transaction(async (tx) => {
-    await tx.insert(payidPurchases).values({ userId, packId: pack.id, tokenAmount: pack.tokens, priceCents: pack.priceCents, referenceId, status: "pending" });
+    await tx.insert(payidPurchases).values({ userId, packId: pack.id, tokenAmount: pack.tokens, priceCents: pack.priceCents, referenceId, status: "pending", expiresAt: new Date(Date.now() + PAYID_ORDER_EXPIRY_MS) });
     const created = (await tx.select().from(payidPurchases).where(eq(payidPurchases.referenceId, referenceId)).limit(1))[0];
     if (!created) throw new Error("PayID order could not be created");
     await tx.insert(payidReviewActions).values({ orderId: created.id, actorUserId: userId, action: "submitted", beforeStatus: "new", afterStatus: "pending", note: "PayID order created" });
@@ -194,25 +195,69 @@ export async function getPayidPurchasesForUser(userId: number) {
   return orders.map((order) => ({ ...order, submissions: submissions.filter((submission) => submission.orderId === order.id) }));
 }
 
-export async function getPayidPurchasesForAdmin() {
+export async function expireStalePayidOrders(actorUserId = 0) {
   const db = await getDb();
   if (!db) throw new Error("Database is not available");
+  return db.transaction(async (tx) => {
+    const staleOrders = await tx.select({ id: payidPurchases.id, status: payidPurchases.status })
+      .from(payidPurchases)
+      .where(and(lt(payidPurchases.expiresAt, new Date()), inArray(payidPurchases.status, ["pending", "under_review"])))
+      .for("update");
+    if (!staleOrders.length) return 0;
+    for (const order of staleOrders) {
+      await tx.update(payidPurchases).set({ status: "expired" }).where(eq(payidPurchases.id, order.id));
+      await tx.insert(payidReviewActions).values({ orderId: order.id, actorUserId, action: "expired", reasonCode: "order_expired", beforeStatus: order.status, afterStatus: "expired", note: "PayID order expired before approval" });
+    }
+    return staleOrders.length;
+  });
+}
+
+export async function getPayidPurchasesForAdmin(input: { page?: number; pageSize?: number } = {}) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  await expireStalePayidOrders();
+  const page = Math.max(1, input.page ?? 1);
+  const pageSize = Math.min(25, Math.max(5, input.pageSize ?? 10));
+  const offset = (page - 1) * pageSize;
   const rows = await db.select({ purchase: payidPurchases, userName: users.name, userEmail: users.email })
     .from(payidPurchases)
     .leftJoin(users, eq(payidPurchases.userId, users.id))
     .orderBy(desc(payidPurchases.createdAt), desc(payidPurchases.id))
-    .limit(50);
-  if (!rows.length) return [];
-  const orderIds = rows.map(({ purchase }) => purchase.id);
+    .limit(pageSize + 1)
+    .offset(offset);
+  const hasMore = rows.length > pageSize;
+  const visibleRows = rows.slice(0, pageSize);
+  if (!visibleRows.length) return { items: [], page, pageSize, hasMore: false };
+  const orderIds = visibleRows.map(({ purchase }) => purchase.id);
   const [submissions, audit] = await Promise.all([
     db.select().from(payidSubmissions).where(inArray(payidSubmissions.orderId, orderIds)).orderBy(desc(payidSubmissions.createdAt)),
     db.select().from(payidReviewActions).where(inArray(payidReviewActions.orderId, orderIds)).orderBy(desc(payidReviewActions.createdAt)),
   ]);
-  return rows.map((row) => ({
+  return { items: visibleRows.map((row) => ({
     ...row,
     submissions: submissions.filter((submission) => submission.orderId === row.purchase.id),
     audit: audit.filter((action) => action.orderId === row.purchase.id),
-  }));
+  })), page, pageSize, hasMore };
+}
+
+export async function claimPayidPurchase(input: { orderId: number; reviewerId: number; requestId?: string | null }) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  return db.transaction(async (tx) => {
+    const order = (await tx.select().from(payidPurchases).where(eq(payidPurchases.id, input.orderId)).for("update").limit(1))[0];
+    if (!order) throw new Error("PayID order not found");
+    if (order.expiresAt <= new Date() && ["pending", "under_review"].includes(order.status)) {
+      await tx.update(payidPurchases).set({ status: "expired" }).where(eq(payidPurchases.id, order.id));
+      await tx.insert(payidReviewActions).values({ orderId: order.id, actorUserId: input.reviewerId, action: "expired", reasonCode: "order_expired", beforeStatus: order.status, afterStatus: "expired", requestId: input.requestId ?? null });
+      return { status: "expired" as const, alreadyClaimed: false };
+    }
+    if (order.status !== "pending" && order.status !== "under_review") return { status: order.status, alreadyClaimed: true };
+    if (order.claimedByUserId && order.claimedByUserId !== input.reviewerId) throw new Error("This order is already being reviewed by another admin");
+    if (order.status === "under_review") return { status: order.status, alreadyClaimed: true };
+    await tx.update(payidPurchases).set({ status: "under_review", claimedByUserId: input.reviewerId, claimedAt: new Date() }).where(eq(payidPurchases.id, order.id));
+    await tx.insert(payidReviewActions).values({ orderId: order.id, actorUserId: input.reviewerId, action: "marked_under_review", reasonCode: "review_claimed", beforeStatus: "pending", afterStatus: "under_review", requestId: input.requestId ?? null, note: "Order claimed for manual review" });
+    return { status: "under_review" as const, alreadyClaimed: false };
+  });
 }
 
 export async function createPayidSubmission(input: { orderId: number; userId: number; claimedAmountCents: number; transferredAt?: Date | null; senderName?: string | null; bankReference?: string | null; evidenceNote?: string | null }) {
@@ -237,7 +282,13 @@ export async function reviewPayidPurchase(input: { orderId: number; reviewerId: 
   return db.transaction(async (tx) => {
     const order = (await tx.select().from(payidPurchases).where(eq(payidPurchases.id, input.orderId)).for("update").limit(1))[0];
     if (!order) throw new Error("PayID order not found");
-    if (order.status !== "pending") return { status: order.status, balance: null, alreadyReviewed: true };
+    if (order.expiresAt <= new Date() && ["pending", "under_review"].includes(order.status)) {
+      await tx.update(payidPurchases).set({ status: "expired" }).where(eq(payidPurchases.id, order.id));
+      await tx.insert(payidReviewActions).values({ orderId: order.id, actorUserId: input.reviewerId, action: "expired", reasonCode: "order_expired", beforeStatus: order.status, afterStatus: "expired", requestId: input.requestId ?? null });
+      return { status: "expired" as const, balance: null, alreadyReviewed: false };
+    }
+    if (order.status !== "pending" && order.status !== "under_review") return { status: order.status, balance: null, alreadyReviewed: true };
+    if (order.claimedByUserId && order.claimedByUserId !== input.reviewerId) throw new Error("This order is assigned to another admin");
 
     if (input.decision === "rejected") {
       await tx.update(payidPurchases).set({ status: "rejected", reviewedByUserId: input.reviewerId, reviewedAt: new Date() }).where(eq(payidPurchases.id, input.orderId));

@@ -2,7 +2,7 @@ import { COOKIE_NAME } from "@shared/const";
 import { PAYID_TOKEN_PACKS } from "@shared/payments";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import { createPayidPurchase, createPayidSubmission, createTip, getPayidPurchasesForAdmin, getPayidPurchasesForUser, getPayidRecipient, getRecentTips, getWalletSummary, InsufficientTokensError, reviewPayidPurchase } from "./db";
+import { claimPayidPurchase, createPayidPurchase, createPayidSubmission, createTip, getPayidPurchasesForAdmin, getPayidPurchasesForUser, getPayidRecipient, getRecentTips, getWalletSummary, InsufficientTokensError, reviewPayidPurchase } from "./db";
 import { getSessionCookieOptions } from "./_core/cookies";
 import { systemRouter } from "./_core/systemRouter";
 import { adminProcedure, protectedProcedure, publicProcedure, router } from "./_core/trpc";
@@ -81,7 +81,12 @@ export const appRouter = router({
       }),
   }),
   admin: router({
-    payidOrders: adminProcedure.query(() => getPayidPurchasesForAdmin()),
+    payidOrders: adminProcedure
+      .input(z.object({ page: z.number().int().positive().default(1), pageSize: z.number().int().min(5).max(25).default(10) }).optional())
+      .query(({ input }) => getPayidPurchasesForAdmin(input ?? undefined)),
+    claimPayidOrder: adminProcedure
+      .input(z.object({ orderId: z.number().int().positive(), requestId: z.string().uuid().optional() }))
+      .mutation(({ ctx, input }) => claimPayidPurchase({ ...input, reviewerId: ctx.user.id })),
     reviewPayidOrder: adminProcedure
       .input(z.object({ orderId: z.number().int().positive(), decision: z.enum(["approved", "rejected"]), reasonCode: z.string().trim().max(64).optional(), note: z.string().trim().max(2000).optional(), requestId: z.string().uuid().optional() }))
       .mutation(({ ctx, input }) => reviewPayidPurchase({ ...input, reviewerId: ctx.user.id })),
