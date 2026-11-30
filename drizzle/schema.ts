@@ -55,8 +55,35 @@ export const payidPurchases = mysqlTable("payidPurchases", {
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 });
 
+export const payidSubmissions = mysqlTable("payidSubmissions", {
+  id: int("id").autoincrement().primaryKey(),
+  orderId: int("orderId").notNull(),
+  userId: int("userId").notNull(),
+  claimedAmountCents: int("claimedAmountCents").notNull(),
+  transferredAt: timestamp("transferredAt"),
+  senderName: varchar("senderName", { length: 160 }),
+  bankReference: varchar("bankReference", { length: 64 }),
+  evidenceNote: text("evidenceNote"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+});
+
+export const payidReviewActions = mysqlTable("payidReviewActions", {
+  id: int("id").autoincrement().primaryKey(),
+  orderId: int("orderId").notNull(),
+  actorUserId: int("actorUserId").notNull(),
+  action: mysqlEnum("action", ["submitted", "approved", "rejected", "note_added"]).notNull(),
+  reasonCode: varchar("reasonCode", { length: 64 }),
+  note: text("note"),
+  beforeStatus: varchar("beforeStatus", { length: 32 }).notNull(),
+  afterStatus: varchar("afterStatus", { length: 32 }).notNull(),
+  requestId: varchar("requestId", { length: 64 }),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+});
+
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
 export type Wallet = typeof wallets.$inferSelect;
 export type WalletTransaction = typeof walletTransactions.$inferSelect;
 export type PayidPurchase = typeof payidPurchases.$inferSelect;
+export type PayidSubmission = typeof payidSubmissions.$inferSelect;
+export type PayidReviewAction = typeof payidReviewActions.$inferSelect;

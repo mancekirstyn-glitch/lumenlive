@@ -1,8 +1,8 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { drizzle } from "drizzle-orm/mysql2";
 import mysql from "mysql2/promise";
-import { InsertUser, payidPurchases, users, wallets, walletTransactions } from "../drizzle/schema";
+import { InsertUser, payidPurchases, payidReviewActions, payidSubmissions, users, wallets, walletTransactions } from "../drizzle/schema";
 import { PAYID_TOKEN_PACKS, type PayIdPackId } from "@shared/payments";
 import { ENV } from './_core/env';
 
@@ -172,40 +172,65 @@ export async function createPayidPurchase(userId: number, packId: PayIdPackId) {
   if (!pack) throw new Error("PayID token pack is not available");
 
   const referenceId = `LUMEN-${randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase()}`;
-  await db.insert(payidPurchases).values({
-    userId,
-    packId: pack.id,
-    tokenAmount: pack.tokens,
-    priceCents: pack.priceCents,
-    referenceId,
-    status: "pending",
+  const order = await db.transaction(async (tx) => {
+    await tx.insert(payidPurchases).values({ userId, packId: pack.id, tokenAmount: pack.tokens, priceCents: pack.priceCents, referenceId, status: "pending" });
+    const created = (await tx.select().from(payidPurchases).where(eq(payidPurchases.referenceId, referenceId)).limit(1))[0];
+    if (!created) throw new Error("PayID order could not be created");
+    await tx.insert(payidReviewActions).values({ orderId: created.id, actorUserId: userId, action: "submitted", beforeStatus: "new", afterStatus: "pending", note: "PayID order created" });
+    return created;
   });
-
-  const order = (await db.select().from(payidPurchases).where(eq(payidPurchases.referenceId, referenceId)).limit(1))[0];
-  if (!order) throw new Error("PayID order could not be created");
   return { order, recipient: getPayidRecipient() };
 }
 
 export async function getPayidPurchasesForUser(userId: number) {
   const db = await getDb();
   if (!db) throw new Error("Database is not available");
-  return db.select().from(payidPurchases)
+  const orders = await db.select().from(payidPurchases)
     .where(eq(payidPurchases.userId, userId))
     .orderBy(desc(payidPurchases.createdAt), desc(payidPurchases.id))
     .limit(20);
+  if (!orders.length) return [];
+  const submissions = await db.select().from(payidSubmissions).where(inArray(payidSubmissions.orderId, orders.map((order) => order.id))).orderBy(desc(payidSubmissions.createdAt));
+  return orders.map((order) => ({ ...order, submissions: submissions.filter((submission) => submission.orderId === order.id) }));
 }
 
 export async function getPayidPurchasesForAdmin() {
   const db = await getDb();
   if (!db) throw new Error("Database is not available");
-  return db.select({ purchase: payidPurchases, userName: users.name, userEmail: users.email })
+  const rows = await db.select({ purchase: payidPurchases, userName: users.name, userEmail: users.email })
     .from(payidPurchases)
     .leftJoin(users, eq(payidPurchases.userId, users.id))
     .orderBy(desc(payidPurchases.createdAt), desc(payidPurchases.id))
     .limit(50);
+  if (!rows.length) return [];
+  const orderIds = rows.map(({ purchase }) => purchase.id);
+  const [submissions, audit] = await Promise.all([
+    db.select().from(payidSubmissions).where(inArray(payidSubmissions.orderId, orderIds)).orderBy(desc(payidSubmissions.createdAt)),
+    db.select().from(payidReviewActions).where(inArray(payidReviewActions.orderId, orderIds)).orderBy(desc(payidReviewActions.createdAt)),
+  ]);
+  return rows.map((row) => ({
+    ...row,
+    submissions: submissions.filter((submission) => submission.orderId === row.purchase.id),
+    audit: audit.filter((action) => action.orderId === row.purchase.id),
+  }));
 }
 
-export async function reviewPayidPurchase(input: { orderId: number; reviewerId: number; decision: "approved" | "rejected" }) {
+export async function createPayidSubmission(input: { orderId: number; userId: number; claimedAmountCents: number; transferredAt?: Date | null; senderName?: string | null; bankReference?: string | null; evidenceNote?: string | null }) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  return db.transaction(async (tx) => {
+    const order = (await tx.select().from(payidPurchases).where(and(eq(payidPurchases.id, input.orderId), eq(payidPurchases.userId, input.userId))).for("update").limit(1))[0];
+    if (!order) throw new Error("PayID order not found");
+    if (order.status !== "pending") throw new Error("Evidence can only be submitted for a pending order");
+    if (input.claimedAmountCents !== order.priceCents) throw new Error("The transferred amount must match the order amount");
+    await tx.insert(payidSubmissions).values({ orderId: order.id, userId: input.userId, claimedAmountCents: input.claimedAmountCents, transferredAt: input.transferredAt ?? null, senderName: input.senderName ?? null, bankReference: input.bankReference ?? null, evidenceNote: input.evidenceNote ?? null });
+    const submission = (await tx.select().from(payidSubmissions).where(eq(payidSubmissions.orderId, order.id)).orderBy(desc(payidSubmissions.createdAt), desc(payidSubmissions.id)).limit(1))[0];
+    await tx.insert(payidReviewActions).values({ orderId: order.id, actorUserId: input.userId, action: "submitted", beforeStatus: order.status, afterStatus: order.status, note: "Transfer evidence submitted" });
+    return submission;
+  });
+}
+
+export async function reviewPayidPurchase(input: { orderId: number; reviewerId: number; decision: "approved" | "rejected"; reasonCode?: string | null; note?: string | null; requestId?: string | null }) {
   const db = await getDb();
   if (!db) throw new Error("Database is not available");
 
@@ -216,6 +241,7 @@ export async function reviewPayidPurchase(input: { orderId: number; reviewerId: 
 
     if (input.decision === "rejected") {
       await tx.update(payidPurchases).set({ status: "rejected", reviewedByUserId: input.reviewerId, reviewedAt: new Date() }).where(eq(payidPurchases.id, input.orderId));
+      await tx.insert(payidReviewActions).values({ orderId: order.id, actorUserId: input.reviewerId, action: "rejected", reasonCode: input.reasonCode ?? "manual_review_rejected", note: input.note ?? null, beforeStatus: order.status, afterStatus: "rejected", requestId: input.requestId ?? null });
       return { status: "rejected" as const, balance: null, alreadyReviewed: false };
     }
 
@@ -233,6 +259,7 @@ export async function reviewPayidPurchase(input: { orderId: number; reviewerId: 
       referenceId: `payid:${order.referenceId}`,
     });
     await tx.update(payidPurchases).set({ status: "approved", reviewedByUserId: input.reviewerId, reviewedAt: new Date() }).where(eq(payidPurchases.id, input.orderId));
+    await tx.insert(payidReviewActions).values({ orderId: order.id, actorUserId: input.reviewerId, action: "approved", reasonCode: input.reasonCode ?? "transfer_verified", note: input.note ?? null, beforeStatus: order.status, afterStatus: "approved", requestId: input.requestId ?? null });
     return { status: "approved" as const, balance: nextBalance, alreadyReviewed: false };
   });
 }

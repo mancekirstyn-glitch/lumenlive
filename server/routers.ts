@@ -2,7 +2,7 @@ import { COOKIE_NAME } from "@shared/const";
 import { PAYID_TOKEN_PACKS } from "@shared/payments";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import { createPayidPurchase, createTip, getPayidPurchasesForAdmin, getPayidPurchasesForUser, getPayidRecipient, getRecentTips, getWalletSummary, InsufficientTokensError, reviewPayidPurchase } from "./db";
+import { createPayidPurchase, createPayidSubmission, createTip, getPayidPurchasesForAdmin, getPayidPurchasesForUser, getPayidRecipient, getRecentTips, getWalletSummary, InsufficientTokensError, reviewPayidPurchase } from "./db";
 import { getSessionCookieOptions } from "./_core/cookies";
 import { systemRouter } from "./_core/systemRouter";
 import { adminProcedure, protectedProcedure, publicProcedure, router } from "./_core/trpc";
@@ -40,6 +40,16 @@ export const appRouter = router({
         }
         return createPayidPurchase(ctx.user.id, input.packId);
       }),
+    submitPayidEvidence: protectedProcedure
+      .input(z.object({
+        orderId: z.number().int().positive(),
+        claimedAmountCents: z.number().int().positive().max(1000000),
+        transferredAt: z.string().datetime().nullable().optional(),
+        senderName: z.string().trim().max(160).nullable().optional(),
+        bankReference: z.string().trim().max(64).nullable().optional(),
+        evidenceNote: z.string().trim().max(2000).nullable().optional(),
+      }))
+      .mutation(({ ctx, input }) => createPayidSubmission({ ...input, userId: ctx.user.id, transferredAt: input.transferredAt ? new Date(input.transferredAt) : null })),
     recentTips: publicProcedure
       .input(z.object({ roomId: z.string().min(1).max(64) }))
       .query(({ input }) => {
@@ -73,8 +83,8 @@ export const appRouter = router({
   admin: router({
     payidOrders: adminProcedure.query(() => getPayidPurchasesForAdmin()),
     reviewPayidOrder: adminProcedure
-      .input(z.object({ orderId: z.number().int().positive(), decision: z.enum(["approved", "rejected"]) }))
-      .mutation(({ ctx, input }) => reviewPayidPurchase({ orderId: input.orderId, reviewerId: ctx.user.id, decision: input.decision })),
+      .input(z.object({ orderId: z.number().int().positive(), decision: z.enum(["approved", "rejected"]), reasonCode: z.string().trim().max(64).optional(), note: z.string().trim().max(2000).optional(), requestId: z.string().uuid().optional() }))
+      .mutation(({ ctx, input }) => reviewPayidPurchase({ ...input, reviewerId: ctx.user.id })),
   }),
 });
 

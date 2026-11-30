@@ -198,6 +198,7 @@ export default function Home() {
   const adminPayidOrdersQuery = trpc.admin.payidOrders.useQuery(undefined, { enabled: user?.role === "admin" });
   const tipMutation = trpc.wallet.tip.useMutation();
   const createPayidOrderMutation = trpc.wallet.createPayidOrder.useMutation();
+  const submitPayidEvidenceMutation = trpc.wallet.submitPayidEvidence.useMutation();
   const reviewPayidOrderMutation = trpc.admin.reviewPayidOrder.useMutation();
   const [activeCategory, setActiveCategory] = useState("All rooms");
   const [query, setQuery] = useState("");
@@ -211,7 +212,11 @@ export default function Home() {
   const [activeNav, setActiveNav] = useState("Discover");
   const [walletOpen, setWalletOpen] = useState(false);
   const [purchaseOpen, setPurchaseOpen] = useState(false);
-  const [activePayidOrder, setActivePayidOrder] = useState<{ referenceId: string; tokenAmount: number; priceCents: number; status: string } | null>(null);
+  const [activePayidOrder, setActivePayidOrder] = useState<{ id: number; referenceId: string; tokenAmount: number; priceCents: number; status: string } | null>(null);
+  const [evidenceSenderName, setEvidenceSenderName] = useState("");
+  const [evidenceBankReference, setEvidenceBankReference] = useState("");
+  const [evidenceTransferredAt, setEvidenceTransferredAt] = useState("");
+  const [evidenceNote, setEvidenceNote] = useState("");
 
   const activeCreator = creators.find((creator) => creator.id === activeCreatorId) ?? creators[0];
   const roomTipsQuery = trpc.wallet.recentTips.useQuery({ roomId: activeCreatorId });
@@ -277,8 +282,28 @@ export default function Home() {
     });
   };
 
+  const submitPayidEvidence = () => {
+    if (!activePayidOrder) return;
+    submitPayidEvidenceMutation.mutate({
+      orderId: activePayidOrder.id,
+      claimedAmountCents: activePayidOrder.priceCents,
+      transferredAt: evidenceTransferredAt ? new Date(evidenceTransferredAt).toISOString() : null,
+      senderName: evidenceSenderName.trim() || null,
+      bankReference: evidenceBankReference.trim() || null,
+      evidenceNote: evidenceNote.trim() || null,
+    }, {
+      onSuccess: () => {
+        payidOrdersQuery.refetch();
+        showNotice("Transfer evidence submitted for review");
+      },
+      onError: (error) => showNotice(error.message || "Evidence could not be submitted"),
+    });
+  };
+
   const reviewPayidOrder = (orderId: number, decision: "approved" | "rejected") => {
-    reviewPayidOrderMutation.mutate({ orderId, decision }, {
+    const note = decision === "rejected" ? window.prompt("Add a short reason for rejecting this transfer:", "Transfer could not be verified") : undefined;
+    if (decision === "rejected" && note === null) return;
+    reviewPayidOrderMutation.mutate({ orderId, decision, reasonCode: decision === "approved" ? "transfer_verified" : "manual_review_rejected", note: note || undefined, requestId: crypto.randomUUID() }, {
       onSuccess: () => {
         adminPayidOrdersQuery.refetch();
         showNotice(decision === "approved" ? "Transfer approved and tokens credited" : "Transfer marked rejected");
@@ -418,10 +443,14 @@ export default function Home() {
             <div className="admin-order-list">
               {adminPayidOrdersQuery.isLoading && <div className="admin-empty">Loading purchase orders…</div>}
               {!adminPayidOrdersQuery.isLoading && !(adminPayidOrdersQuery.data ?? []).length && <div className="admin-empty">No PayID purchase orders yet.</div>}
-              {(adminPayidOrdersQuery.data ?? []).map(({ purchase, userName, userEmail }) => <div className="admin-order-row" key={purchase.id}>
+              {(adminPayidOrdersQuery.data ?? []).map(({ purchase, userName, userEmail, submissions, audit }) => <div className="admin-order-row" key={purchase.id}>
                 <div className="admin-order-main"><strong>{userName || userEmail || `User #${purchase.userId}`}</strong><span>{purchase.packId.toUpperCase()} · {purchase.tokenAmount.toLocaleString()} tokens · {formatAud(purchase.priceCents)}</span></div>
-                <code>{purchase.referenceId}</code><span className={`order-status ${purchase.status}`}>{purchase.status}</span>
+                <div className="admin-order-reference"><code>{purchase.referenceId}</code>{submissions?.[0] && <span className="evidence-badge">Evidence submitted</span>}</div><span className={`order-status ${purchase.status}`}>{purchase.status}</span>
                 {purchase.status === "pending" && <div className="admin-order-actions"><button className="approve-button" disabled={reviewPayidOrderMutation.isPending} onClick={() => reviewPayidOrder(purchase.id, "approved")}>Approve</button><button className="reject-button" disabled={reviewPayidOrderMutation.isPending} onClick={() => reviewPayidOrder(purchase.id, "rejected")}>Reject</button></div>}
+                {(submissions?.[0] || audit?.length) && <div className="admin-order-details">
+                  {submissions?.[0] && <div className="evidence-summary"><span className="eyebrow">Transfer evidence</span><span>{formatAud(submissions[0].claimedAmountCents)} claimed{submissions[0].transferredAt ? ` · ${new Date(submissions[0].transferredAt).toLocaleString()}` : ""}</span>{submissions[0].senderName && <span>Sender: {submissions[0].senderName}</span>}{submissions[0].bankReference && <span>Bank reference: {submissions[0].bankReference}</span>}{submissions[0].evidenceNote && <span>Note: {submissions[0].evidenceNote}</span>}</div>}
+                  {audit?.length ? <div className="audit-summary"><span className="eyebrow">Immutable review log</span>{audit.slice(0, 4).map((entry) => <span key={entry.id}>{entry.action} · {entry.beforeStatus} → {entry.afterStatus} · {new Date(entry.createdAt).toLocaleString()}{entry.note ? ` · ${entry.note}` : ""}</span>)}</div> : null}
+                </div>}
               </div>)}
             </div>
           </section>}
@@ -435,7 +464,7 @@ export default function Home() {
           <button className="modal-close" onClick={() => setPurchaseOpen(false)} aria-label="Close PayID purchase dialog"><X size={17} /></button>
           <div className="modal-heading"><span className="eyebrow accent-eyebrow"><Sparkles size={12} /> Token top-up</span><h2 id="payid-title">Buy tokens via PayID</h2><p>Choose a pack, transfer the exact amount, and include your unique reference. Tokens arrive after an admin verifies the transfer.</p></div>
           {!payidCatalogQuery.data?.recipient && <div className="payid-warning"><CircleHelp size={16} /><div><strong>PayID recipient not configured</strong><span>Purchases are temporarily unavailable until the Lumen PayID recipient is configured.</span></div></div>}
-          {activePayidOrder ? <div className="active-order-card"><div className="order-card-top"><div><span className="eyebrow">Transfer order</span><strong>{activePayidOrder.tokenAmount.toLocaleString()} tokens · {formatAud(activePayidOrder.priceCents)}</strong></div><span className={`order-status ${activePayidOrder.status}`}>{activePayidOrder.status}</span></div><div className="reference-block"><span>Payment reference</span><code>{activePayidOrder.referenceId}</code></div><div className="transfer-steps"><strong>Transfer instructions</strong><span>1. Send {formatAud(activePayidOrder.priceCents)} to <b>{payidCatalogQuery.data?.recipient}</b>.</span><span>2. Use <b>{activePayidOrder.referenceId}</b> as the transfer description.</span><span>3. Keep this order pending while an admin verifies your transfer.</span></div><button className="secondary-modal-button" onClick={() => setActivePayidOrder(null)}>Choose another pack</button></div> : <div className="pack-grid">{(payidCatalogQuery.data?.packs ?? []).map((pack) => <button className="pack-card" key={pack.id} disabled={!payidCatalogQuery.data?.recipient || createPayidOrderMutation.isPending} onClick={() => createPayidOrder(pack.id)}><span className="pack-orbit"><Coins size={18} /></span><span className="pack-name">{pack.name}</span><strong>{pack.tokens.toLocaleString()}</strong><span className="pack-label">tokens</span><span className="pack-price">{formatAud(pack.priceCents)}</span></button>)}</div>}
+          {activePayidOrder ? <div className="active-order-card"><div className="order-card-top"><div><span className="eyebrow">Transfer order</span><strong>{activePayidOrder.tokenAmount.toLocaleString()} tokens · {formatAud(activePayidOrder.priceCents)}</strong></div><span className={`order-status ${activePayidOrder.status}`}>{activePayidOrder.status}</span></div><div className="reference-block"><span>Payment reference</span><code>{activePayidOrder.referenceId}</code></div><div className="transfer-steps"><strong>Transfer instructions</strong><span>1. Send {formatAud(activePayidOrder.priceCents)} to <b>{payidCatalogQuery.data?.recipient}</b>.</span><span>2. Use <b>{activePayidOrder.referenceId}</b> as the transfer description.</span><span>3. Keep this order pending while an admin verifies your transfer.</span></div><div className="evidence-form"><span className="eyebrow">Submit transfer evidence</span><p>Only provide details needed to help an admin reconcile the transfer. Never upload passwords or full account numbers.</p><div className="evidence-grid"><label>Sender name<input value={evidenceSenderName} onChange={(event) => setEvidenceSenderName(event.target.value)} maxLength={160} placeholder="Name on the transfer" /></label><label>Transfer date/time<input type="datetime-local" value={evidenceTransferredAt} onChange={(event) => setEvidenceTransferredAt(event.target.value)} /></label><label>Bank reference (redacted)<input value={evidenceBankReference} onChange={(event) => setEvidenceBankReference(event.target.value)} maxLength={64} placeholder="Last 4 or bank reference" /></label><label>Note<textarea value={evidenceNote} onChange={(event) => setEvidenceNote(event.target.value)} maxLength={2000} placeholder="Optional reconciliation note" /></label></div><button className="submit-evidence-button" disabled={submitPayidEvidenceMutation.isPending || activePayidOrder.status !== "pending"} onClick={submitPayidEvidence}>{submitPayidEvidenceMutation.isPending ? "Submitting…" : "Submit evidence for review"}</button></div><button className="secondary-modal-button" onClick={() => setActivePayidOrder(null)}>Choose another pack</button></div> : <div className="pack-grid">{(payidCatalogQuery.data?.packs ?? []).map((pack) => <button className="pack-card" key={pack.id} disabled={!payidCatalogQuery.data?.recipient || createPayidOrderMutation.isPending} onClick={() => createPayidOrder(pack.id)}><span className="pack-orbit"><Coins size={18} /></span><span className="pack-name">{pack.name}</span><strong>{pack.tokens.toLocaleString()}</strong><span className="pack-label">tokens</span><span className="pack-price">{formatAud(pack.priceCents)}</span></button>)}</div>}
           <div className="purchase-history"><div className="history-heading"><span className="eyebrow">Your PayID orders</span><span>{payidOrdersQuery.data?.length ?? 0}</span></div>{!(payidOrdersQuery.data ?? []).length ? <span className="history-empty">Your verified and pending orders will appear here.</span> : <div className="purchase-order-list">{(payidOrdersQuery.data ?? []).slice(0, 5).map((order) => <div className="purchase-order-row" key={order.id}><div><code>{order.referenceId}</code><span>{order.tokenAmount.toLocaleString()} tokens · {formatAud(order.priceCents)}</span></div><span className={`order-status ${order.status}`}>{order.status}</span></div>)}</div>}</div>
         </section>
       </div>}
