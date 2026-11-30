@@ -36,3 +36,9 @@
 - [x] Add a creator-facing Go live studio with camera and microphone permission flow, mirrored browser preview, device toggles, stream title, and category selection.
 - [x] Add local broadcast lifecycle controls so a creator can enter a live state and end the broadcast cleanly with media tracks released.
 - [x] Clearly identify that this stage provides browser capture and studio state only; public multi-viewer video delivery requires the next WebRTC or streaming-provider integration.
+
+## Streaming provider adapter
+- [x] Define a provider-neutral adapter for creating broadcasts, issuing publisher/viewer tokens, and ending broadcasts without exposing provider secrets.
+- [x] Add a concrete LiveKit Cloud implementation using server-only credentials, room metadata, bounded room timeouts, and role-scoped short-lived tokens.
+- [x] Keep the adapter disabled until `LIVEKIT_URL`, `LIVEKIT_API_KEY`, and `LIVEKIT_API_SECRET` are configured as server-side secrets.
+- [ ] Connect the adapter to durable live-session and broadcast records, authenticated creator procedures, and viewer playback.
