@@ -105,6 +105,10 @@ The [`CI and deploy` workflow](.github/workflows/ci.yml) runs on pull requests a
 
 The workflow also contains an optional production deployment job after a successful push to `main`. Add a `DEPLOY_HOOK_URL` secret to the repository or its `production` environment to enable it. The hook must accept a `POST` request with the commit SHA and repository name in a JSON body. Without the secret, the job records that deployment was skipped.
 
+The [`Staging preview` workflow](.github/workflows/staging-preview.yml) runs the same checks for pull requests targeting `staging` and pushes to `staging`. A successful push to `staging` calls `PREVIEW_DEPLOY_HOOK_URL` in the `staging-preview` environment. Configure that secret with a preview deployment provider that accepts the commit SHA, repository, branch, and `preview: true` in its JSON payload. Without the secret, validation still runs and the preview step is recorded as skipped.
+
+The `staging` branch is intended for integration testing and preview deployments. Pull requests should target `staging` first, then promote the reviewed commit to `main` through a second pull request.
+
 ## Contributing
 
 Create a branch from `main`, make a focused change, and open a pull request. Pull requests should include tests for behavior changes and should pass `pnpm check`, `pnpm test`, and `pnpm build`.
