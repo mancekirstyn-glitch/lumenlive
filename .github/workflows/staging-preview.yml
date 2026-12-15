@@ -1,0 +1,78 @@
+name: Staging preview
+
+on:
+  push:
+    branches: [staging]
+  pull_request:
+    branches: [staging]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: staging-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.18.0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Type-check
+        run: pnpm check
+
+      - name: Run tests
+        run: pnpm test
+
+      - name: Build application
+        run: pnpm build
+
+  preview-deploy:
+    name: preview-deploy
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/staging'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: staging-preview
+    permissions:
+      contents: read
+    steps:
+      - name: Deploy staging preview through configured hook
+        env:
+          PREVIEW_DEPLOY_HOOK_URL: ${{ secrets.PREVIEW_DEPLOY_HOOK_URL }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          if [ -z "$PREVIEW_DEPLOY_HOOK_URL" ]; then
+            echo "PREVIEW_DEPLOY_HOOK_URL is not configured; skipping preview deployment."
+            echo "Configure it on the staging-preview environment to enable automatic previews."
+            exit 0
+          fi
+          curl --fail --silent --show-error \
+            --retry 3 \
+            --retry-all-errors \
+            --request POST \
+            --header 'Content-Type: application/json' \
+            --data "{\"sha\":\"$GITHUB_SHA\",\"repository\":\"$GITHUB_REPOSITORY\",\"ref\":\"refs/heads/$GITHUB_REF_NAME\",\"branch\":\"$GITHUB_REF_NAME\",\"preview\":true}" \
+            "$PREVIEW_DEPLOY_HOOK_URL"
